@@ -107,17 +107,24 @@ def doctor() -> None:
 
 
 @app.command()
-def serve(port: int = typer.Option(None, help="Override CLOSEGATE_AGENT_PORT")) -> None:
+def serve(
+    port: int = typer.Option(None, help="Override CLOSEGATE_AGENT_PORT"),
+    host: str = typer.Option(
+        "127.0.0.1",
+        help="Bind address. Use 0.0.0.0 in containers so the service is "
+        "reachable cross-container and via the published port.",
+    ),
+) -> None:
     """Start the FastAPI agent service (uvicorn)."""
     import uvicorn
     settings = load_agent_settings()
     actual_port = port or settings.port
-    console.print(f"[green]→[/green] Agent service on http://127.0.0.1:{actual_port}")
+    console.print(f"[green]→[/green] Agent service on http://{host}:{actual_port}")
     console.print(f"    engine MCP at {settings.engine_mcp_url}")
     console.print(f"    model: {settings.model}")
     uvicorn.run(
         "closegate_agent.main:create_app",
-        host="127.0.0.1",
+        host=host,
         port=actual_port,
         factory=True,
         log_level="info",

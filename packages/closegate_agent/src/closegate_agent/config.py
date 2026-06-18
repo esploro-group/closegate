@@ -39,8 +39,11 @@ class AgentSettings(BaseSettings):
     port: int = 8000
     model: str = "claude-opus-4-7"
     eval_model: str = "claude-sonnet-4-6"
-    # NB: env name remains CLOSEGATE_ENGINE_MCP_URL (no CLOSEGATE_AGENT_ prefix); see Settings()
-    # below for the override.
+    # Default targets localhost for the consolidated `make demo` / single-container
+    # flow (engine + agent in one process namespace). docker-compose overrides it to
+    # http://engine:8001/mcp via CLOSEGATE_ENGINE_MCP_URL — honored in __init__ below,
+    # since pydantic-settings' CLOSEGATE_AGENT_ prefix would otherwise read the
+    # (unset) CLOSEGATE_AGENT_ENGINE_MCP_URL.
     engine_mcp_url: str = "http://localhost:8001/mcp"
 
     # Deployment environment — drives the dev-mode banner in the web UI
@@ -51,6 +54,18 @@ class AgentSettings(BaseSettings):
     def __init__(self, **kwargs):
         if "environment" not in kwargs and "CLOSEGATE_AGENT_ENVIRONMENT" not in os.environ:
             kwargs["environment"] = _default_environment()
+        # Honor the documented CLOSEGATE_ENGINE_MCP_URL (un-prefixed) so the
+        # cross-container URL set in docker-compose reaches the engine service.
+        # Without this, the field defaults to http://localhost:8001/mcp, which is
+        # unreachable from inside the agent container and 500s every MCP-backed
+        # endpoint. Prefer the prefixed var if a caller sets it explicitly.
+        if (
+            "engine_mcp_url" not in kwargs
+            and "CLOSEGATE_AGENT_ENGINE_MCP_URL" not in os.environ
+        ):
+            url = os.environ.get("CLOSEGATE_ENGINE_MCP_URL")
+            if url:
+                kwargs["engine_mcp_url"] = url
         super().__init__(**kwargs)
 
 

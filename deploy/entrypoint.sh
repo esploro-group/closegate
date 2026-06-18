@@ -51,8 +51,33 @@ maybe_seed() {
     uv run closegate-engine seed --pack "$CLOSEGATE_SEED_PACK"
 }
 
+maybe_recon() {
+    # `make demo` runs a recon pass so the workspace has proposed matches + a
+    # HITL approval inbox on first load; the consolidated docker demo should do
+    # the same. Idempotent — skipped when matches already exist (incl. packs an
+    # operator seeded with their own matches). Non-fatal: a failed pass leaves
+    # the engine serving entries, just without matches to approve.
+    if [[ "$CLOSEGATE_SEED_PACK" == "none" ]]; then
+        return 0
+    fi
+    local mcount=0
+    if [[ -f "$CLOSEGATE_DB_PATH" ]]; then
+        mcount=$(sqlite3 "$CLOSEGATE_DB_PATH" "SELECT COUNT(*) FROM matches" 2>/dev/null || echo 0)
+    fi
+    if [[ "$mcount" -gt 0 ]]; then
+        echo "[entrypoint] DB already has $mcount matches — skipping auto-recon."
+        return 0
+    fi
+    echo "[entrypoint] no matches yet — running recon pass to populate proposed matches + HITL approvals."
+    cd /app
+    CLOSEGATE_ACTOR_ID="${CLOSEGATE_ACTOR_ID:-human:demo-user}" \
+        uv run closegate-engine recon >/dev/null 2>&1 || \
+        echo "[entrypoint] recon pass failed (non-fatal); workspace will show entries but no matches."
+}
+
 start_engine() {
     maybe_seed
+    maybe_recon
     # M2.8 — release stale advisory locks left behind by crashed workflows
     # on previous boots before serving MCP traffic. Idempotent; no-op on
     # a clean DB. Threshold tunable via CLOSEGATE_STALE_LOCK_SECONDS.
@@ -62,15 +87,23 @@ start_engine() {
     uv run closegate-engine sweep-stale-locks \
         --max-age-seconds "$stale_threshold" || true
     echo "[entrypoint] starting engine MCP on :$CLOSEGATE_ENGINE_PORT (env=$CLOSEGATE_ENV)"
+    # Bind all interfaces inside the container so the agent service can reach
+    # http://engine:8001/mcp over the compose network and the published port
+    # works. Override with CLOSEGATE_ENGINE_HOST if you front it with a proxy.
     exec uv run closegate-engine mcp serve \
         --transport http \
+        --host "${CLOSEGATE_ENGINE_HOST:-0.0.0.0}" \
         --port "$CLOSEGATE_ENGINE_PORT"
 }
 
 start_agent() {
     echo "[entrypoint] starting agent service on :$CLOSEGATE_AGENT_PORT (env=$CLOSEGATE_ENV)"
     cd /app
-    exec uv run closegate-agent serve --port "$CLOSEGATE_AGENT_PORT"
+    # Bind all interfaces so the web container's /api proxy (http://agent:8000)
+    # and the published port reach it. Override with CLOSEGATE_AGENT_HOST.
+    exec uv run closegate-agent serve \
+        --host "${CLOSEGATE_AGENT_HOST:-0.0.0.0}" \
+        --port "$CLOSEGATE_AGENT_PORT"
 }
 
 start_web() {
@@ -83,6 +116,7 @@ start_web() {
 
 start_demo() {
     maybe_seed
+    maybe_recon
     # Release stale locks before the consolidated demo brings up engine + agent + web.
     local stale_threshold="${CLOSEGATE_STALE_LOCK_SECONDS:-3600}"
     echo "[entrypoint] sweeping stale advisory locks (threshold=${stale_threshold}s)"

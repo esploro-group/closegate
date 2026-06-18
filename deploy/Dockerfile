@@ -101,6 +101,10 @@ ENV SERVICE=engine \
     CLOSEGATE_MCP_TRANSPORT=http
 
 COPY seed/ /app/seed/
+# Auto-seed by pack (CLOSEGATE_SEED_PACK) resolves `seeds/<pack>` relative to
+# /app, so the pack tree must be present in the image — not just the default
+# ./seed/ data. Without this, `closegate-engine seed --pack saas` crash-loops.
+COPY seeds/ /app/seeds/
 
 VOLUME ["/data"]
 EXPOSE 8001
@@ -180,6 +184,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # (mkdir -p) — never bake user data into the image.
 COPY --from=web-build /web /app/web
 COPY seed/ /app/seed/
+COPY seeds/ /app/seeds/
 COPY eval/ /app/eval/
 
 ENV SERVICE=demo \

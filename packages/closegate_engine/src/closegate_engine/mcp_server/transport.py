@@ -19,6 +19,8 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
 from closegate_engine.mcp_server import auth
 from closegate_engine.mcp_server.server import build_app
@@ -42,6 +44,16 @@ class ActorIdMiddleware(BaseHTTPMiddleware):
             auth.actor_id_var.reset(token)
 
 
+async def _healthz(_request: Request) -> JSONResponse:
+    """Liveness probe for container orchestration (compose/k8s healthchecks).
+
+    The FastMCP streamable-http app exposes only the /mcp endpoint, so without
+    this route the deploy healthcheck (`curl /healthz`) 404s and the engine is
+    marked unhealthy, blocking dependent services.
+    """
+    return JSONResponse({"status": "ok"})
+
+
 def run_stdio() -> None:
     """Run the server over stdio. CLOSEGATE_ACTOR_ID env var carries identity."""
     app, _service = build_app()
@@ -59,7 +71,7 @@ def run_http(host: str = "127.0.0.1", port: int = 8001) -> None:
     # fresh Starlette wrapper that delegates to the inner app.
     wrapped = Starlette(
         debug=False,
-        routes=asgi.routes,
+        routes=[Route("/healthz", _healthz), *asgi.routes],
         middleware=[Middleware(ActorIdMiddleware)],
         lifespan=asgi.router.lifespan_context,
     )

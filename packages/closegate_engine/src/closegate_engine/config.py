@@ -188,6 +188,31 @@ class EngineSettings(BaseSettings):
     fx_adapter_name: str = "fixed"
     ic_matcher_name: str = "none"
 
+    # MCP HTTP transport DNS-rebinding protection. FastMCP auto-allows only
+    # localhost Host headers, so a server-to-server caller reaching the engine
+    # by service name (e.g. `engine:8001` over a compose/k8s network) is
+    # rejected with HTTP 421 unless its host is listed here. Comma-separated;
+    # a `:*` suffix matches any port (e.g. `engine:*`). localhost variants are
+    # always allowed. Set via CLOSEGATE_MCP_ALLOWED_HOSTS.
+    mcp_allowed_hosts: str = ""
+
+    @property
+    def mcp_allowed_host_list(self) -> list[str]:
+        """Allowed Host header patterns for the MCP HTTP transport.
+
+        Always includes localhost variants; appends any hosts configured via
+        ``CLOSEGATE_MCP_ALLOWED_HOSTS`` (de-duplicated, order preserved).
+        """
+        base = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+        extra = [h.strip() for h in self.mcp_allowed_hosts.split(",") if h.strip()]
+        seen: set[str] = set()
+        out: list[str] = []
+        for host in base + extra:
+            if host not in seen:
+                seen.add(host)
+                out.append(host)
+        return out
+
     @property
     def matching_spec_path(self) -> Path:
         return self.seed_dir / "matching_spec.json"

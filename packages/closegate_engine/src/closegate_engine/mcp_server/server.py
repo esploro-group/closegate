@@ -8,6 +8,7 @@ construct an app pointing at a temp DB without spawning a process.
 from __future__ import annotations
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 from closegate_engine.config import EngineSettings, MatchingSpec, load_matching_spec, load_settings
 from closegate_engine.engine.service import ReconciliationService
@@ -40,7 +41,25 @@ def build_app(
     if spec is None:
         spec = load_matching_spec(settings.matching_spec_path)
     service = ReconciliationService(settings, spec)
-    app = FastMCP(SERVER_NAME, instructions=SERVER_INSTRUCTIONS)
+    # Explicitly configure transport security. Left to its default, FastMCP
+    # auto-enables DNS-rebinding protection allowing only localhost Host
+    # headers, which 421s server-to-server callers that reach the engine by
+    # service name (agent → http://engine:8001/mcp). The allowed-host list is
+    # env-driven (CLOSEGATE_MCP_ALLOWED_HOSTS) and always covers localhost.
+    allowed_hosts = settings.mcp_allowed_host_list
+    allowed_origins = [f"http://{h}" for h in allowed_hosts] + [
+        f"https://{h}" for h in allowed_hosts
+    ]
+    transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts,
+        allowed_origins=allowed_origins,
+    )
+    app = FastMCP(
+        SERVER_NAME,
+        instructions=SERVER_INSTRUCTIONS,
+        transport_security=transport_security,
+    )
     register_tools(app, service)
     register_resources(app, service)
     register_ap_tools(app, settings)

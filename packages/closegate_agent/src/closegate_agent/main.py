@@ -87,6 +87,32 @@ class McpReadRequest(BaseModel):
     actor_id: str | None = None
 
 
+# Request bodies for escalation / AP write routes. Defined at module scope
+# (not nested in create_app) because `from __future__ import annotations` turns
+# every annotation into a string FastAPI resolves against module globals at
+# OpenAPI-build and request-validation time. A class nested in create_app isn't
+# a module global, so it surfaces as an unresolved ForwardRef and 500s the route.
+class EscalateRequest(BaseModel):
+    session_id: str
+    reason: str
+    escalated_to: str | None = None
+
+
+class ResolveEscalationRequest(BaseModel):
+    session_id: str
+    resolution: str  # RESOLVED_CONFIRM | RESOLVED_REJECT | WITHDRAWN
+
+
+class ApMatchRequest(BaseModel):
+    session_id: str
+    po_id: str | None = None
+
+
+class ApApproveRequest(BaseModel):
+    session_id: str
+    rationale: str
+
+
 # ---- App factory -------------------------------------------------------------
 
 
@@ -391,11 +417,6 @@ def create_app(settings: AgentSettings | None = None) -> FastAPI:
 
     # ---- Manager escalation (M2.6) ----
 
-    class EscalateRequest(BaseModel):
-        session_id: str
-        reason: str
-        escalated_to: str | None = None
-
     @app.post("/matches/{match_id}/escalate")
     async def escalate_match_endpoint(match_id: str, body: EscalateRequest):
         cx = agent_db.connect(settings.db_path)
@@ -426,10 +447,6 @@ def create_app(settings: AgentSettings | None = None) -> FastAPI:
             {"escalated_to": escalated_to},
             actor_id=DEMO_READ_ACTOR,
         )
-
-    class ResolveEscalationRequest(BaseModel):
-        session_id: str
-        resolution: str  # RESOLVED_CONFIRM | RESOLVED_REJECT | WITHDRAWN
 
     @app.patch("/escalations/{escalation_id}/resolve")
     async def resolve_escalation_endpoint(
@@ -479,10 +496,6 @@ def create_app(settings: AgentSettings | None = None) -> FastAPI:
 
     # ---- AP write actions (M3 batch flow) ----
 
-    class ApMatchRequest(BaseModel):
-        session_id: str
-        po_id: str | None = None
-
     @app.post("/ap/invoice/{invoice_id}/match")
     async def ap_invoice_match(invoice_id: str, body: ApMatchRequest):
         """Run the deterministic three-way matcher against one invoice (T0)."""
@@ -501,10 +514,6 @@ def create_app(settings: AgentSettings | None = None) -> FastAPI:
             {"invoice_id": invoice_id, "po_id": body.po_id},
             actor_id=sess["human_actor_id"],
         )
-
-    class ApApproveRequest(BaseModel):
-        session_id: str
-        rationale: str
 
     @app.post("/ap/invoice/{invoice_id}/approve")
     async def ap_invoice_approve(invoice_id: str, body: ApApproveRequest):

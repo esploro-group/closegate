@@ -36,6 +36,10 @@ services:
       CLOSEGATE_ENGINE_PORT: 8001
       CLOSEGATE_MCP_TRANSPORT: http
       CLOSEGATE_MCP_PORT: 8001
+      # The agent container reaches the engine by its compose service name, so
+      # the MCP transport must accept the `engine` Host header (FastMCP's
+      # DNS-rebinding guard otherwise 421s any non-localhost host).
+      CLOSEGATE_MCP_ALLOWED_HOSTS: ${CLOSEGATE_MCP_ALLOWED_HOSTS:-engine:*}
     volumes:
       - closegate-data:/data
     # Engine is NOT publicly routed in production. Expose only for local
