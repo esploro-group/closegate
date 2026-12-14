@@ -35,9 +35,10 @@ class CurrencySpec:
             raise ValueError(f"Currency code must be 3–5 chars, got {self.code!r}")
 
 
-# A pragmatic subset of ISO 4217 most commonly seen in US finance + globals.
-# This is not the full table — extend via register_currency() as needed, or
-# load the full machine-readable list from datahub.io / iso.org at startup.
+# Source of truth: ISO 4217 List One ("Current currency & funds code list"),
+# published by SIX Group on behalf of the ISO 4217 Maintenance Agency
+# (List One publication date: 2026-09-17).
+# Extend further via register_currency() as needed, or load the full XML list.
 _ISO_4217: dict[str, CurrencySpec] = {
     spec.code: spec
     for spec in [
@@ -58,6 +59,33 @@ _ISO_4217: dict[str, CurrencySpec] = {
         CurrencySpec("KWD", 3, "fiat", "Kuwaiti Dinar"),
         CurrencySpec("BHD", 3, "fiat", "Bahraini Dinar"),
         CurrencySpec("JOD", 3, "fiat", "Jordanian Dinar"),
+        # Three-decimal currencies
+        CurrencySpec("OMR", 3, "fiat", "Rial Omani"),
+        CurrencySpec("TND", 3, "fiat", "Tunisian Dinar"),
+        CurrencySpec("LYD", 3, "fiat", "Libyan Dinar"),
+        CurrencySpec("IQD", 3, "fiat", "Iraqi Dinar"),
+        # Zero-decimal currencies
+        CurrencySpec("CLP", 0, "fiat", "Chilean Peso"),
+        CurrencySpec("ISK", 0, "fiat", "Iceland Krona"),
+        CurrencySpec("VND", 0, "fiat", "Dong"),
+        CurrencySpec("PYG", 0, "fiat", "Guarani"),
+        CurrencySpec("UGX", 0, "fiat", "Uganda Shilling"),
+        CurrencySpec("XAF", 0, "fiat", "CFA Franc BEAC"),
+        CurrencySpec("XOF", 0, "fiat", "CFA Franc BCEAO"),
+        # Four-decimal funds codes
+        CurrencySpec("CLF", 4, "fiat", "Unidad de Fomento"),
+        CurrencySpec("UYW", 4, "fiat", "Unidad Previsional"),
+        # Common two-decimal currencies
+        CurrencySpec("NZD", 2, "fiat", "New Zealand Dollar"),
+        CurrencySpec("SEK", 2, "fiat", "Swedish Krona"),
+        CurrencySpec("NOK", 2, "fiat", "Norwegian Krone"),
+        CurrencySpec("DKK", 2, "fiat", "Danish Krone"),
+        CurrencySpec("ZAR", 2, "fiat", "Rand"),
+        CurrencySpec("PLN", 2, "fiat", "Zloty"),
+        CurrencySpec("CZK", 2, "fiat", "Czech Koruna"),
+        CurrencySpec("ILS", 2, "fiat", "New Israeli Sheqel"),
+        CurrencySpec("AED", 2, "fiat", "UAE Dirham"),
+        CurrencySpec("SAR", 2, "fiat", "Saudi Riyal"),
     ]
 }
 

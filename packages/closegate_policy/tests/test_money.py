@@ -159,6 +159,57 @@ def test_quantize_to_currency_uses_iso_4217():
     assert Money("1.234567", "KWD").quantize_to_currency().amount == Decimal("1.235")
 
 
+@pytest.mark.parametrize(
+    ("code", "expected_exponent"),
+    [
+        # Three-decimal currencies (ISO 4217 List One, 2026-09-17)
+        ("OMR", 3),
+        ("TND", 3),
+        ("LYD", 3),
+        ("IQD", 3),
+        # Zero-decimal currencies
+        ("CLP", 0),
+        ("ISK", 0),
+        ("VND", 0),
+        ("PYG", 0),
+        ("UGX", 0),
+        ("XAF", 0),
+        ("XOF", 0),
+        # Four-decimal funds codes
+        ("CLF", 4),
+        ("UYW", 4),
+        # Two-decimal currencies
+        ("NZD", 2),
+        ("SEK", 2),
+        ("NOK", 2),
+        ("DKK", 2),
+        ("ZAR", 2),
+        ("PLN", 2),
+        ("CZK", 2),
+        ("ILS", 2),
+        ("AED", 2),
+        ("SAR", 2),
+    ],
+)
+def test_added_iso_4217_currency_exponents(code: str, expected_exponent: int):
+    from closegate_policy.currencies import lookup
+
+    spec = lookup(code)
+    assert spec.exponent == expected_exponent
+    assert spec.kind == "fiat"
+
+
+def test_quantize_to_currency_added_exponent_groups():
+    # Three decimals (OMR): banker's rounding (half-even)
+    assert Money("1.23456", "OMR").quantize_to_currency().amount == Decimal("1.235")
+    # Zero decimals (CLP): 1234.5 -> 1234 (half-even)
+    assert Money("1234.5", "CLP").quantize_to_currency().amount == Decimal("1234")
+    # Four decimals (CLF): 1.23455 -> 1.2346 (half-even)
+    assert Money("1.23455", "CLF").quantize_to_currency().amount == Decimal("1.2346")
+    # Two decimals (NZD): 1.235 -> 1.24 (half-even)
+    assert Money("1.235", "NZD").quantize_to_currency().amount == Decimal("1.24")
+
+
 def test_quantize_to_currency_crypto_high_precision():
     # ETH = 18 dp; full-precision string round-trips intact.
     eth = Money("0.123456789012345678", "ETH").quantize_to_currency()
