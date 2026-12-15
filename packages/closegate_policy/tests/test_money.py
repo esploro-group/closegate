@@ -230,6 +230,34 @@ def test_to_minor_round_trips():
     assert Money.from_minor(2119616, "USD") == m
 
 
+@pytest.mark.parametrize(
+    ("amount", "currency", "expected"),
+    [
+        ("21196.16", "USD", 2119616),
+        ("1.000", "USD", 100),
+        ("1.234", "KWD", 1234),
+        ("5", "JPY", 5),
+    ],
+)
+def test_to_minor_exact_values(amount, currency, expected):
+    money = Money(amount, currency)
+    assert money.to_minor() == expected
+    assert Money.from_minor(expected, currency) == money
+
+
+@pytest.mark.parametrize(
+    ("amount", "currency"),
+    [("1.005", "USD"), ("10.5", "JPY")],
+)
+def test_to_minor_raises_on_sub_minor_unit_precision(amount, currency):
+    with pytest.raises(ValueError, match="quantize_to_currency"):
+        Money(amount, currency).to_minor()
+
+
+def test_to_minor_after_quantize_to_currency():
+    assert Money("1.005", "USD").quantize_to_currency().to_minor() == 100
+
+
 def test_to_dict_uses_string_for_amount():
     m = Money("123.456789", "USDC")
     d = m.to_dict()
