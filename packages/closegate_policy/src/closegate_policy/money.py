@@ -204,13 +204,16 @@ class Money:
     def to_minor(self) -> int:
         """Return the value in minor units as int (e.g. cents for USD).
 
-        Quantizes to currency precision first using ROUND_HALF_EVEN. Raises
-        if the amount has more precision than the currency supports.
+        Raises if the amount has more precision than the currency
+        supports; call quantize_to_currency() first to round explicitly.
         """
         spec = lookup(self.currency)
-        scaled = (self.amount * (Decimal(10) ** spec.exponent)).quantize(
-            Decimal(1), rounding=ROUND_HALF_EVEN
-        )
+        scaled = self.amount * (Decimal(10) ** spec.exponent)
+        if scaled != scaled.to_integral_value():
+            raise ValueError(
+                f"{self.amount} {self.currency} has more precision than "
+                f"{self.currency} supports; call quantize_to_currency() first"
+            )
         return int(scaled)
 
     def to_dict(self) -> dict[str, str]:
