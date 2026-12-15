@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from unittest.mock import patch
 
 from eval import regenerate
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_manifest_path_uses_forward_slashes_on_windows():
+    root = PureWindowsPath(r"C:\closegate")
+    with patch.object(regenerate, "REPO_ROOT", root):
+        path = regenerate._manifest_path(root / r"eval\fixtures\extended_cases.json")
+    assert path == "eval/fixtures/extended_cases.json"
 
 
 def test_compute_manifest_returns_known_fields():
@@ -16,6 +24,7 @@ def test_compute_manifest_returns_known_fields():
     manifest = regenerate.compute_manifest()
     case_paths = {c.path for c in manifest.cases}
     amount_paths = {a.path for a in manifest.amounts}
+    assert all("\\" not in path for path in case_paths | amount_paths)
     assert "seed/test_cases.json" in case_paths
     assert "eval/fixtures/extended_cases.json" in case_paths
     assert "seed/gl_entries.json" in amount_paths

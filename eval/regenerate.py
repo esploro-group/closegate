@@ -45,7 +45,7 @@ import sys
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PurePath
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SEED_DIR = REPO_ROOT / "seed"
@@ -97,11 +97,15 @@ def _percentile(values: list[float], p: float) -> float:
     return s[k]
 
 
+def _manifest_path(path: PurePath) -> str:
+    return path.relative_to(REPO_ROOT).as_posix()
+
+
 def _amount_stats(entries: list[dict], path: Path) -> AmountStats:
     amounts = [float(Decimal(str(e.get("amount", "0")))) for e in entries]
     if not amounts:
         return AmountStats(
-            path=str(path.relative_to(REPO_ROOT)),
+            path=_manifest_path(path),
             sample_count=0,
             min=0.0,
             max=0.0,
@@ -111,7 +115,7 @@ def _amount_stats(entries: list[dict], path: Path) -> AmountStats:
             p90=0.0,
         )
     return AmountStats(
-        path=str(path.relative_to(REPO_ROOT)),
+        path=_manifest_path(path),
         sample_count=len(amounts),
         min=min(amounts),
         max=max(amounts),
@@ -125,7 +129,7 @@ def _amount_stats(entries: list[dict], path: Path) -> AmountStats:
 def _case_stats(cases: list[dict], path: Path) -> FixtureStats:
     classes = Counter(c.get("expected_match_type", "unlabeled") for c in cases)
     return FixtureStats(
-        path=str(path.relative_to(REPO_ROOT)),
+        path=_manifest_path(path),
         sample_count=len(cases),
         by_class=dict(sorted(classes.items())),
     )
