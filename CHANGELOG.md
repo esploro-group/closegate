@@ -56,6 +56,10 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Fixed
 
+- `Money.to_minor()` now raises `ValueError` when the amount has more precision
+  than the currency supports, instead of silently rounding half-even; call
+  `quantize_to_currency()` first to round explicitly.
+
 - Eval manifests now use forward slashes on Windows so fixture paths match the baseline (#39).
 - Reconciliation, manual proposals and GL exposure use the entry's FX rate for USD reporting. Missing or stale rates flag the entry for human review. Exact matching respects currency precision (#46).
 - ECB conversions now use the latest publication on or before the requested date and reject gaps over four days by default (#47).
