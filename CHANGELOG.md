@@ -6,6 +6,14 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- The reconciliation gate loads `policy/policy.yaml` or `CLOSEGATE_POLICY_PATH`,
+  validates entity thresholds and sensitive accounts, and records the policy
+  source and SHA-256 on decisions. `validate` reports effective materiality (#20).
+  YAML retains mandatory account reviews and inherits omitted strategy flags,
+  aging thresholds and rule text. An explicit YAML flag can enable or disable
+  a named strategy. Legacy YAML strategy limits follow USD threshold bounds. When entity
+  overrides are configured, unresolved ownership requires human review.
+
 - **MCP server.** Every tool now has a human title, MCP tool annotations
   (`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`, derived
   from the tier) and its tier in `_meta["group.esploro.closegate/tier"]`. Every

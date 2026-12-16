@@ -1,25 +1,26 @@
-"""Configuration loaded from env + seed/matching_spec.json.
+"""Configuration loaded from env, seed/matching_spec.json and optional policy.yaml.
 
 The matching spec is parsed at startup into a typed pydantic model. Every consumer
 (policy gate, matchers, system prompt loader) reads thresholds and rules from this
 object — there are no magic numbers in the codebase.
 
-The "extracted" fields on MatchingSpec (always_human_accounts, fuzzy tolerances,
-multi sum tolerance, aged-exception business days) are derived from the spec's
-human-readable descriptions and constraint_hard_rules using small parsers with
-explicit assertions. Drift fails loudly at startup.
+Legacy hard rules always supply sensitive accounts and also supply aging
+unless YAML specifies an aging threshold.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from closegate_engine.policy_yaml import LoadedPolicy, load_policy
 
 #: Reference seed data shipped inside the wheel. Used when no ``./seed``
 #: directory exists and ``CLOSEGATE_SEED_DIR`` is not set, so an installed
@@ -50,10 +51,8 @@ class MatchingStrategy(BaseModel):
 class MatchingSpec(BaseModel):
     """Parsed representation of seed/matching_spec.json with derived fields.
 
-    Original spec fields are preserved verbatim. Derived fields are extracted
-    from the spec's human-readable text via tight parsers; if the spec drifts
-    from the expected shape, parsing fails loudly so the system never silently
-    enforces stale rules.
+    Matching descriptions are preserved for tolerance parsing. When a policy
+    is loaded its structured controls retain legacy sensitive accounts.
     """
 
     version: str
@@ -62,6 +61,10 @@ class MatchingSpec(BaseModel):
     strategies: list[MatchingStrategy]
     constraint_hard_rules: list[str]
     materiality_threshold_usd: Decimal
+
+    _policy: LoadedPolicy | None = PrivateAttr(default=None)
+    _legacy_sensitive: dict[str, tuple[int, str]] = PrivateAttr(default_factory=dict)
+    _spec_sha256: str = PrivateAttr(default="")
 
     # Derived from text. Source is matching_spec.json#/constraint_hard_rules and
     # /strategies/*/description.
@@ -158,7 +161,7 @@ def _extract_multi_sum_tolerance(strategies: list[MatchingStrategy]) -> Decimal:
     return _to_decimal(match.group(1))
 
 
-def load_matching_spec(path: Path) -> MatchingSpec:
+def load_matching_spec(path: Path, *, settings: EngineSettings | None = None) -> MatchingSpec:
     """Load and parse seed/matching_spec.json into a typed MatchingSpec.
 
     Derived fields are extracted from the spec's human-readable text. If parsing
@@ -168,15 +171,56 @@ def load_matching_spec(path: Path) -> MatchingSpec:
     JSON numbers in the spec are parsed via Decimal (parse_float=Decimal) so
     materiality_threshold_usd lands as Decimal — never float.
     """
-    raw = json.loads(path.read_text(), parse_float=Decimal)
+    data = path.read_bytes()
+    raw = json.loads(data, parse_float=Decimal)
+    loaded = load_policy((settings or load_settings()).policy_path, path.parent)
+    if loaded:
+        policy = loaded.policy
+        raw["materiality_threshold_usd"] = policy.materiality_threshold_usd
+        if "override_policy" in policy.model_fields_set:
+            raw["override_policy"] = policy.override_policy
+        # Only named strategies override the spec. Keep descriptions for tolerance parsing.
+        overrides = {s.name: s for s in policy.strategies}
+        for strategy in raw["strategies"]:
+            override = overrides.get(strategy["name"])
+            if override is None:
+                continue
+            strategy["auto_confirm"] = override.auto_confirm
+            if "auto_confirm_limit_usd" in override.model_fields_set:
+                strategy["auto_confirm_limit_usd"] = override.auto_confirm_limit_usd
     spec = MatchingSpec.model_validate(raw)
-    spec.always_human_accounts = _extract_always_human_accounts(spec.constraint_hard_rules)
-    if not spec.always_human_accounts:
+    spec._policy = loaded
+    spec._spec_sha256 = hashlib.sha256(data).hexdigest()
+    # YAML and chart protections are additive. Validate the legacy rules first.
+    legacy_accounts: list[str] = []
+    for index, rule in enumerate(spec.constraint_hard_rules):
+        for code in _extract_always_human_accounts([rule]):
+            legacy_accounts.append(code)
+            spec._legacy_sensitive[code] = (index, rule)
+    if not legacy_accounts:
         raise ValueError(
             "matching_spec.json drift: no 'account (NNNN) always require human review' "
             "rule found. The policy gate depends on this rule."
         )
-    spec.aged_exception_business_days = _extract_aged_exception_days(spec.constraint_hard_rules)
+
+    if loaded:
+        aging = loaded.policy.aged_exception
+        spec.aged_exception_business_days = (
+            aging.threshold_business_days
+            if "threshold_business_days" in aging.model_fields_set
+            else _extract_aged_exception_days(spec.constraint_hard_rules)
+        )
+        spec.always_human_accounts = sorted(
+            spec._legacy_sensitive.keys()
+            | loaded.policy.account_sensitivity.keys()
+            | loaded.chart_accounts.keys()
+        )
+        if "constraint_hard_rules" in loaded.policy.model_fields_set:
+            spec.constraint_hard_rules = loaded.policy.constraint_hard_rules
+    else:
+        spec.always_human_accounts = legacy_accounts
+        spec.aged_exception_business_days = _extract_aged_exception_days(spec.constraint_hard_rules)
+
     spec.fuzzy_amount_tolerance_usd, spec.fuzzy_amount_tolerance_pct = _extract_fuzzy_tolerances(
         spec.strategies
     )
@@ -203,6 +247,7 @@ class EngineSettings(BaseSettings):
 
     db_path: Path = Path("./data/recon.db")
     seed_dir: Path = Path("./seed")
+    policy_path: Path | None = None
     demo_human_actor: str = "human:demo-user"
     # FX rate is Decimal — constructed from string at load via Pydantic.
     # Retained for back-compat with M0–M6 code paths that still pass

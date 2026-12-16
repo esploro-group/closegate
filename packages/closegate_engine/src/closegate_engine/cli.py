@@ -28,7 +28,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from closegate_engine.config import load_matching_spec, load_settings
+from closegate_engine.config import EngineSettings, MatchingSpec, load_matching_spec, load_settings
 from closegate_engine.domain.models import Actor, ActorKind
 from closegate_engine.engine.service import ReconciliationService
 from closegate_engine.store import db as dbmod
@@ -61,8 +61,7 @@ app.add_typer(ap_app, name="ap")
 
 _RECON_POLICY_BLOCK = """\
 # Reconciliation strategy tolerances (M0 reference workflow).
-# The matcher reads these on startup. Tighter tolerances surface more
-# variances for HITL review; looser tolerances auto-pass more pairs.
+# For reference only. Set matching tolerances in matching_spec.json.
 reconciliation:
   fuzzy_amount_tolerance_usd: "5.00"
   fuzzy_amount_tolerance_pct: "0.001"
@@ -815,6 +814,14 @@ def _require_seeded(db_path: Path) -> None:
             raise typer.Exit(code=1)
 
 
+def _operator_spec(settings: EngineSettings) -> MatchingSpec:
+    try:
+        return load_matching_spec(settings.matching_spec_path, settings=settings)
+    except (OSError, ValueError) as exc:
+        console.print(f"✗ configuration: {exc}", markup=False)
+        raise typer.Exit(code=1) from exc
+
+
 def _entries_count(cx: sqlite3.Connection) -> int:
     return cx.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
 
@@ -923,17 +930,23 @@ def validate() -> None:
 
     # 1. Spec parses (and derives all fields).
     try:
-        spec = load_matching_spec(settings.matching_spec_path)
+        spec = load_matching_spec(settings.matching_spec_path, settings=settings)
         console.print("[green]✓[/green] matching_spec.json parses")
+        if spec._policy:
+            console.print(f"    policy loaded: {spec._policy.path}", markup=False)
+            for entity, cap in spec._policy.policy.entity_materiality_overrides.items():
+                console.print(f"    {entity} materiality=${cap:,f}", markup=False)
+        else:
+            console.print("    No policy.yaml found. matching_spec.json governs.")
         console.print(
-            f"    materiality=${spec.materiality_threshold_usd:,.0f}, "
+            f"    materiality=${spec.materiality_threshold_usd:,f}, "
             f"always_human={spec.always_human_accounts}, "
             f"fuzzy=$ {spec.fuzzy_amount_tolerance_usd}/{spec.fuzzy_amount_tolerance_pct:.3%}, "
             f"multi=${spec.multi_sum_tolerance_usd}, aged={spec.aged_exception_business_days}d"
         )
     except Exception as exc:
-        failed.append(f"matching_spec parse: {exc}")
-        console.print(f"[red]✗[/red] matching_spec.json: {exc}")
+        failed.append(f"configuration: {exc}")
+        console.print(f"✗ configuration: {exc}", markup=False)
 
     # 2. Seed file sha256s.
     try:
@@ -985,7 +998,7 @@ def validate() -> None:
     if failed:
         console.print(f"\n[red bold]VALIDATION FAILED[/red bold] ({len(failed)} issue(s))")
         for f in failed:
-            console.print(f"  - {f}")
+            console.print(f"  - {f}", markup=False)
         raise typer.Exit(code=1)
     console.print("\n[green bold]✓ VALIDATION PASSED[/green bold]")
 
@@ -1052,16 +1065,18 @@ def policy_migrate(
 def policy() -> None:
     """Print the parsed MatchingSpec, including derived fields and verbatim rules."""
     settings = load_settings()
-    spec = load_matching_spec(settings.matching_spec_path)
+    spec = _operator_spec(settings)
     console.print("[bold]MatchingSpec[/bold] (parsed from", settings.matching_spec_path, ")")
+    source = str(spec._policy.path) if spec._policy else "matching_spec.json"
+    console.print(f"  policy: {source}", markup=False)
     console.print(f"  version: {spec.version}")
-    console.print(f"  materiality_threshold_usd: ${spec.materiality_threshold_usd:,.0f}")
+    console.print(f"  materiality_threshold_usd: ${spec.materiality_threshold_usd:,f}")
     console.print()
     console.print("[bold]Override policy (verbatim)[/bold]")
     console.print(f"  {spec.override_policy}")
     console.print()
     console.print(
-        "[bold]Constraint hard rules (verbatim, source: matching_spec.json#/constraint_hard_rules)[/bold]"
+        f"[bold]Constraint hard rules (verbatim, source: {source}#/constraint_hard_rules)[/bold]"
     )
     for i, rule in enumerate(spec.constraint_hard_rules):
         console.print(f"  [{i}] {rule}")
@@ -1155,7 +1170,7 @@ def recon_run() -> None:
     """Run a recon pass. Persists proposals, auto-confirms where the policy allows."""
     settings = load_settings()
     _require_seeded(settings.db_path)
-    spec = load_matching_spec(settings.matching_spec_path)
+    spec = _operator_spec(settings)
     service = ReconciliationService(settings, spec)
     actor = Actor(id="engine:v1", kind=ActorKind.ENGINE, display_name="Reconciliation Engine v1")
     result = service.run_recon_pass(actor)
@@ -1189,7 +1204,7 @@ def state_show() -> None:
     """Print KPIs: entry-state and match-state counts."""
     settings = load_settings()
     _require_seeded(settings.db_path)
-    spec = load_matching_spec(settings.matching_spec_path)
+    spec = _operator_spec(settings)
     service = ReconciliationService(settings, spec)
     counts = service.state_counts()
     console.print("[bold]Entries[/bold]")

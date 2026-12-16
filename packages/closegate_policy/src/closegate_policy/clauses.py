@@ -39,6 +39,7 @@ class PolicyReason(str, Enum):
     SOD_SAME_ACTOR = "SOD_SAME_ACTOR"
     MATERIALITY_OVER_THRESHOLD = "MATERIALITY_OVER_THRESHOLD"
     ACCOUNT_FORCED_HUMAN = "ACCOUNT_FORCED_HUMAN"
+    ENTITY_UNRESOLVED = "ENTITY_UNRESOLVED"
     STRATEGY_REQUIRES_HUMAN = "STRATEGY_REQUIRES_HUMAN"
     LLM_PROPOSAL_REQUIRES_HUMAN = "LLM_PROPOSAL_REQUIRES_HUMAN"
     ENGINE_LLM_DISAGREE_HOLD = "ENGINE_LLM_DISAGREE_HOLD"
@@ -131,11 +132,7 @@ def build_policy_clauses(spec: _SpecLike) -> dict[PolicyReason, PolicyClause]:
     sod_idx = _find_rule_index(rules, "segregation of duties")
     account_idx = _find_rule_index(rules, "Customer Funds (Settlement)")
     return {
-        PolicyReason.STATE_INVALID: PolicyClause(
-            reason=PolicyReason.STATE_INVALID,
-            rule_text="State machine refused the requested transition.",
-            rule_source="system",
-        ),
+        **common_clauses(spec.override_policy, "matching_spec.json"),
         PolicyReason.MATERIALITY_OVER_THRESHOLD: PolicyClause(
             reason=PolicyReason.MATERIALITY_OVER_THRESHOLD,
             rule_text=rules[materiality_idx],
@@ -151,22 +148,40 @@ def build_policy_clauses(spec: _SpecLike) -> dict[PolicyReason, PolicyClause]:
             rule_text=rules[account_idx],
             rule_source=f"matching_spec.json#/constraint_hard_rules/{account_idx}",
         ),
+    }
+
+
+def common_clauses(
+    override_policy: str, source: str, *, override_source: str | None = None
+) -> dict[PolicyReason, PolicyClause]:
+    """Clauses shared by structured policies and legacy matching specs."""
+    return {
+        PolicyReason.ENTITY_UNRESOLVED: PolicyClause(
+            reason=PolicyReason.ENTITY_UNRESOLVED,
+            rule_text="Entity overrides require human review when ownership is unresolved.",
+            rule_source=f"{source}#/entity_materiality_overrides",
+        ),
+        PolicyReason.STATE_INVALID: PolicyClause(
+            reason=PolicyReason.STATE_INVALID,
+            rule_text="State machine refused the requested transition.",
+            rule_source="system",
+        ),
         # Fallback when the caller has no match_type — strategy_clause() below
         # supplies the per-type verbatim text dynamically.
         PolicyReason.STRATEGY_REQUIRES_HUMAN: PolicyClause(
             reason=PolicyReason.STRATEGY_REQUIRES_HUMAN,
-            rule_text=spec.override_policy,
-            rule_source="matching_spec.json#/override_policy",
+            rule_text=override_policy,
+            rule_source=f"{override_source or source}#/override_policy",
         ),
         PolicyReason.LLM_PROPOSAL_REQUIRES_HUMAN: PolicyClause(
             reason=PolicyReason.LLM_PROPOSAL_REQUIRES_HUMAN,
-            rule_text=spec.override_policy,
-            rule_source="matching_spec.json#/override_policy",
+            rule_text=override_policy,
+            rule_source=f"{override_source or source}#/override_policy",
         ),
         PolicyReason.ENGINE_LLM_DISAGREE_HOLD: PolicyClause(
             reason=PolicyReason.ENGINE_LLM_DISAGREE_HOLD,
-            rule_text=spec.override_policy,
-            rule_source="matching_spec.json#/override_policy",
+            rule_text=override_policy,
+            rule_source=f"{override_source or source}#/override_policy",
         ),
         PolicyReason.MISSING_RATIONALE: PolicyClause(
             reason=PolicyReason.MISSING_RATIONALE,

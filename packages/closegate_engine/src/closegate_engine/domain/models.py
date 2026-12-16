@@ -100,6 +100,7 @@ class Actor(BaseModel):
 
 class Match(BaseModel):
     id: str
+    entity_id: str | None = None
     gl_entry_id: str
     sl_entry_ids: list[str]
     match_type: MatchType

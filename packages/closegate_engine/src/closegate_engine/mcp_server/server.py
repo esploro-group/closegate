@@ -66,7 +66,7 @@ def build_app(
     if settings is None:
         settings = load_settings()
     if spec is None:
-        spec = load_matching_spec(settings.matching_spec_path)
+        spec = load_matching_spec(settings.matching_spec_path, settings=settings)
     service = ReconciliationService(settings, spec)
     # Explicitly configure transport security. Left to its default, FastMCP
     # auto-enables DNS-rebinding protection allowing only localhost Host

@@ -1,20 +1,26 @@
 ---
-title: closegate policy.yaml reference — every field documented
-description: Full reference for closegate's policy.yaml — the single source of truth for tier routing, materiality, sensitivity, and override text that the policy gate reads at load time.
+title: closegate policy.yaml reference
+description: Configure reconciliation materiality, per-entity thresholds and human review for sensitive accounts.
 ---
 
 # policy.yaml reference
 
-<div class="answer-box" markdown>
-**`policy.yaml` is meant to be the single source of truth for your finance team's policy in closegate.** Today the engine does not load it: the gate takes its threshold and sensitive accounts from `matching_spec.json` (see the status note below and [#20](https://github.com/esploro-group/closegate/issues/20)). Nothing else mutates it. Changes are PR-reviewed by your team — that is the audit trail. The file declares version, description, verbatim override text, materiality thresholds, sensitivity tags, and tier routing rules — every field is enumerated below with an annotated full example.
-</div>
+The reconciliation engine reads `policy/policy.yaml` from its working directory
+at startup. Set `CLOSEGATE_POLICY_PATH` in the environment or project `.env` to
+select a different file. Relative paths use the working directory, even when
+`CLOSEGATE_SEED_DIR` points elsewhere or the engine uses its packaged demo seed.
 
-> **Status note.** The M0 reference workflow uses
-> `seed/matching_spec.json` (legacy shape) which closegate parses into
-> the same internal model. The forward shape — and the one this page
-> documents — is YAML, named `policy.yaml`. The engine does not read
-> `policy.yaml` yet, so editing it does not change what the gate
-> enforces; [#20](https://github.com/esploro-group/closegate/issues/20) tracks the fix.
+The operator controls `CLOSEGATE_POLICY_PATH` and may use an absolute path.
+Anyone who can edit the project `.env` can select the active policy. Protect
+that file, the working directory and the selected policy as policy controls.
+Files over 1 MiB, YAML aliases and nesting beyond 32 levels stop startup.
+
+**Explicit YAML settings take precedence. Omitted settings retain their
+matching spec values.** Sensitive accounts are additive. The matching spec still
+supplies matching strategies, tolerances and mandatory account reviews.
+Only when the default file is absent and no path is configured does the engine
+use the legacy matching spec alone. A missing explicit file or invalid policy
+stops startup.
 
 ## Full annotated example
 
@@ -22,13 +28,12 @@ description: Full reference for closegate's policy.yaml — the single source of
 # policy.yaml — closegate policy contract
 version: "1.0"
 
-# Free-text description. Surfaced in audit/UI; auditors read it.
+# Free-text description for reviewers.
 description: |
   Northwind Software, Inc. — close-week reconciliation policy.
   Reviewed by Finance + External Audit on 2026-03-15.
 
-# Verbatim override text. Always quoted by the gate on policy_violation
-# events. Keep this in plain English a non-technical reader understands.
+# Proposal override text. Keep this in plain English.
 override_policy: |
   Any LLM-proposed match requires human confirmation regardless of
   amount. Engine-proposed matches above the materiality threshold
@@ -39,7 +44,7 @@ override_policy: |
 # confirm routes to RequireHumanApproval.
 materiality_threshold_usd: "10000"
 
-# Strategies the matcher pipeline runs, in priority order.
+# These flags govern auto-confirm eligibility. Tolerances here are illustrative.
 # (See concepts/the-policy-gate.md for the runtime semantics.)
 strategies:
   - name: exact_match
@@ -47,7 +52,6 @@ strategies:
       Same account_code, same currency, same amount, same reference.
       Tolerance: $0.00.
     auto_confirm: true
-    auto_confirm_limit_usd: "10000"
 
   - name: fuzzy_match
     description: |
@@ -61,13 +65,12 @@ strategies:
       matching account and reference prefix. Tolerance on sum: $1.00.
     auto_confirm: false
 
-# Hard rules — verbatim, parsed into structured invariants by the gate.
+# Rule descriptions for reviewers. Structured fields control enforcement.
 constraint_hard_rules:
   - "Matches involving the Customer Funds account (1030) always require human review due to regulatory segregation requirements."
   - "All exceptions older than 5 business days must be flagged for escalation to the finance controller."
 
-# Account sensitivity — tier overrides per account. (M0.4 native field;
-# legacy: derived from constraint_hard_rules via text parser.)
+# Account sensitivity — both of these accounts require human confirmation.
 account_sensitivity:
   "1030":
     reason: "Customer funds — regulatory segregation"
@@ -76,7 +79,7 @@ account_sensitivity:
     reason: "Contractor fees — 1099 reporting + bank-change attack surface"
     tier_override: T2
 
-# Tier routing — override defaults per tier. Most teams leave this alone.
+# Optional tier metadata for other workflows.
 tier_routes:
   T2:
     require_actor_kinds: [human]
@@ -86,13 +89,12 @@ tier_routes:
     require_distinct_humans: 2
     require_audit_evidence: true
 
-# FX rates. Production deployments inject these from a daily feed
-# adapter (M3); demo deployments hard-code.
+# Illustrative rates. Reconciliation uses its configured FX adapter.
 fx_rates:
   EUR_USD: "1.10"
   GBP_USD: "1.28"
 
-# Per-entity timezone + cutoff + calendar policy.
+# Entity IDs for override validation.
 entities:
   - entity_id: us-parent
     name: "Northwind Software, Inc."
@@ -100,6 +102,11 @@ entities:
     cutoff_time: "23:59"
     calendar: "US_FEDERAL"
     base_currency: "USD"
+  - entity_id: uk-sub
+    name: "Northwind UK"
+
+entity_materiality_overrides:
+  uk-sub: "2500"
 
 # Aged-exception escalation policy.
 aged_exception:
@@ -114,79 +121,64 @@ approval_envelope:
   on_expire: "audit_and_close"
 ```
 
-## Required fields
+## Gate settings
 
-These must be present or the engine refuses to start:
+- `materiality_threshold_usd` is required. Use a finite, nonnegative decimal
+  amount up to 1,000,000,000,000,000 USD with at most two decimal places.
+  This allows large corporate balances while keeping thresholds in USD cents.
+  An engine confirm **above** the applicable threshold needs
+  human review. Equality passes the materiality check.
+- `entity_materiality_overrides` maps entity IDs to amounts with the same
+  validation. IDs must exist in the seed's `entities.json` and in YAML
+  `entities` when both lists are present. With only one list the engine uses
+  that list. With neither it checks the entity IDs in `gl_entries.json`.
+  Overrides with no verifiable owner are rejected.
+- The gate uses the match's entity ID or looks up its GL entry ID in the
+  configured seed's `gl_entries.json`. Keep this seed aligned with the database.
+  A known entity without an override uses the global threshold. With overrides
+  configured, missing, unknown or conflicting ownership requires human review,
+  even if only one entity is listed. The lowest configured threshold applies
+  to the human rationale check and audit record. Duplicate GL IDs stop startup.
+- `account_sensitivity` maps quoted account codes to a required `tier_override`
+  of `T2` or `T3` and an optional `reason`. Both require human confirmation
+  in reconciliation. This check does not implement dual approval. The engine
+  also includes every `code` tagged `"sensitivity": "forced_human"` in the
+  seed's optional `chart_of_accounts.json` and every always-human account from
+  `matching_spec.json`. YAML can add accounts but cannot remove either protection.
+  For example, a threshold-only file keeps Customer Funds (1030) protected
+  with the shipped matching spec.
+- `strategies[].auto_confirm` overrides the matching spec for the named strategy.
+  An explicit `true` can re-enable a disabled strategy. A threshold-only file
+  preserves every strategy flag. If both files omit `exact_match`, the YAML
+  gate requires human review for exact matches. The global or entity threshold
+  governs materiality. The legacy `auto_confirm_limit_usd` field is metadata
+  and follows the same USD validation as thresholds. Strategy descriptions
+  and the `reconciliation` block in YAML do not change matching tolerances.
+- `override_policy` supplies proposal text. `description` and
+  `constraint_hard_rules` document policy. Editing prose does not change the
+  structured controls. If YAML omits `aged_exception.threshold_business_days`,
+  the engine reads the matching spec's aging rule (5 days in the shipped spec).
+- The loader accepts the template and migration metadata including
+  `reporting_framework`, `automation_tier_routes`, `tier_routes`, `fx_rates`,
+  `approval_envelope` and `ap_three_way`. These sections do not configure
+  reconciliation gate decisions.
 
-- `version`
-- `description`
-- `override_policy`
-- `materiality_threshold_usd`
-- `strategies` (must include `exact_match`)
-- `constraint_hard_rules` (at least one rule)
+## Validation and audit
 
-## Optional fields
+The loader treats an omitted version as 1.0 and upgrades 1.0 to 1.1 in memory.
+It rejects unsupported versions, malformed YAML, duplicate or unknown keys,
+invalid control values and unknown override IDs. No startup migration writes
+to your policy file.
 
-Default behaviors are sensible if you omit:
+After seeding, run `closegate-engine validate` to check the configuration and
+database and see the source, global materiality and overrides. Review changes
+through your normal approval process and restart the engine to apply them.
 
-- `account_sensitivity` — defaults to empty (no tier overrides)
-- `tier_routes` — defaults match the `closegate_policy.tiers.Tier`
-  predicates
-- `fx_rates` — defaults via `CLOSEGATE_FIXED_FX_*` env vars
-- `entities` — defaults to a single `default` entity with UTC + 23:59
-  cutoff + `US_FEDERAL` calendar
-- `aged_exception` — defaults to 5 business days
-- `approval_envelope` — defaults to 5 business days
-
-## What the gate does with this
-
-| Field | Where read | What it enforces |
-|---|---|---|
-| `materiality_threshold_usd` | `policy.gate(action=CONFIRM, ...)` materiality branch | Above-threshold engine confirms route to HITL |
-| `override_policy` (text) | `policy_clauses.build_policy_clauses(spec)` | Quoted verbatim on every policy_violation event |
-| `constraint_hard_rules` (text) | `policy_clauses.build_policy_clauses(spec)` + parsers | Specific clauses (account-forced-human, aged-exception) extracted from rule text |
-| `account_sensitivity.{code}.tier_override` | Gate's account-sensitivity check | Forces any match touching this account to the specified tier |
-| `tier_routes.T2.require_actor_kinds` | Gate's tier-routing | Refuses non-matching actor kinds |
-| `entities.[*].cutoff_time` + `timezone` | Period close FSM + dashboard | Defines period boundaries; overlap detection |
-| `aged_exception.threshold_business_days` | Exception lifecycle sweeper | Escalates aged exceptions to manager |
-
-## Validation
-
-The CLI validates a policy file on load:
-
-```sh
-closegate-engine policy --validate path/to/policy.yaml
-```
-
-Output:
-
-```
-✓ version present (1.0)
-✓ materiality_threshold_usd parseable as Decimal
-✓ 3 strategies declared; exact_match present
-✓ 2 constraint_hard_rules; 1 account-forced-human, 1 aged-exception parsed
-✓ entities: 1 declared; timezone+calendar valid
-✓ tier_routes consistent with Tier enum
-```
-
-Any failure refuses startup. The system never silently enforces a policy
-it cannot fully interpret.
-
-## Change management
-
-Recommended workflow for production deployments:
-
-1. Policy lives in a git repo (the same one as your closegate
-   deployment, or a separate finance-policies repo).
-2. PRs to `policy.yaml` go through audit-committee review (or the
-   delegated equivalent).
-3. `make eval` runs against the new policy on the PR; regressions fail
-   the merge check.
-4. On merge, the deployment reloads the file; the audit log records
-   `POLICY_RELOADED` with the new file's SHA.
-
-This is the canonical way to keep your auditor happy: policy changes
-have the same change-management discipline as code.
+For each confirm or reject decision, `audit_events.payload_json` records
+`policy_source` and `policy_sha256` for the exact loaded YAML bytes (or the
+legacy matching spec bytes), plus `entity_id` and `materiality_threshold_usd`.
+The hash covers that file alone. Retain the associated seed and chart of
+accounts to interpret historical decisions.
 
 ## Where to go next
 

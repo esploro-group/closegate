@@ -287,7 +287,7 @@ class ReconciliationService:
                                 match_id=match.id,
                                 before_state="PROPOSED_MATCH",
                                 after_state="CONFIRMED",
-                                payload_json={"auto": True},
+                                payload_json=self.policy.audit_payload(match, auto=True),
                             ),
                         )
                     elif isinstance(decision, RequireHumanApproval):
@@ -298,7 +298,9 @@ class ReconciliationService:
                                 actor_id=auto_confirmer.id,
                                 event_type="APPROVAL_REQUIRED",
                                 match_id=match.id,
-                                payload_json=decision.clause.to_payload(),
+                                payload_json=self.policy.audit_payload(
+                                    match, **decision.clause.to_payload()
+                                ),
                             ),
                         )
                     elif isinstance(decision, Deny):
@@ -309,7 +311,9 @@ class ReconciliationService:
                                 actor_id=auto_confirmer.id,
                                 event_type="POLICY_VIOLATION",
                                 match_id=match.id,
-                                payload_json=decision.clause.to_payload(),
+                                payload_json=self.policy.audit_payload(
+                                    match, **decision.clause.to_payload()
+                                ),
                             ),
                         )
 
@@ -447,7 +451,9 @@ class ReconciliationService:
                             event_type="POLICY_VIOLATION",
                             match_id=match_id,
                             rationale=rationale,
-                            payload_json=decision.clause.to_payload(),
+                            payload_json=self.policy.audit_payload(
+                                match, **decision.clause.to_payload()
+                            ),
                         ),
                     )
                     # Capture, commit, raise outside the tx so the audit row persists.
@@ -464,7 +470,9 @@ class ReconciliationService:
                             event_type="APPROVAL_REQUIRED",
                             match_id=match_id,
                             rationale=rationale,
-                            payload_json=decision.clause.to_payload(),
+                            payload_json=self.policy.audit_payload(
+                                match, **decision.clause.to_payload()
+                            ),
                         ),
                     )
                     result = ConfirmResult(
@@ -488,7 +496,9 @@ class ReconciliationService:
                             before_state="PROPOSED_MATCH",
                             after_state="CONFIRMED",
                             rationale=rationale,
-                            payload_json={"override": match.amount_usd > self.policy.cap},
+                            payload_json=self.policy.audit_payload(
+                                match, override=match.amount_usd > self.policy.threshold(match)
+                            ),
                         ),
                     )
                     match.state = MatchState.CONFIRMED
@@ -532,7 +542,9 @@ class ReconciliationService:
                             event_type="POLICY_VIOLATION",
                             match_id=match_id,
                             rationale=rationale,
-                            payload_json=decision.clause.to_payload(),
+                            payload_json=self.policy.audit_payload(
+                                match, **decision.clause.to_payload()
+                            ),
                         ),
                     )
                     violation = PolicyViolation(
@@ -554,7 +566,9 @@ class ReconciliationService:
                             before_state="PROPOSED_MATCH",
                             after_state="REJECTED",
                             rationale=rationale,
-                            payload_json={"override": match.source == MatchSource.ENGINE},
+                            payload_json=self.policy.audit_payload(
+                                match, override=match.source == MatchSource.ENGINE
+                            ),
                         ),
                     )
                     match.state = MatchState.REJECTED

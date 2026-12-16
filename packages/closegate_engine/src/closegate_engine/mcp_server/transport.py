@@ -120,13 +120,14 @@ def ensure_database(settings: EngineSettings) -> bool:
     from closegate_engine.store import db as dbmod
     from closegate_engine.store.seed import load_entries_into_db
 
+    spec = load_matching_spec(settings.matching_spec_path, settings=settings)
     cx = dbmod.connect(settings.db_path)
     try:
         dbmod.apply_schema(cx)
         counts = load_entries_into_db(cx, settings)
     finally:
         cx.close()
-    service = ReconciliationService(settings, load_matching_spec(settings.matching_spec_path))
+    service = ReconciliationService(settings, spec)
     engine = Actor(id="engine:v1", kind=ActorKind.ENGINE, display_name="Reconciliation Engine v1")
     result = service.run_recon_pass(engine)
     log.info(
