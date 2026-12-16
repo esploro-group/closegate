@@ -56,6 +56,7 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Fixed
 
+- `closegate-agent doctor` now flags placeholder Anthropic API keys copied from `.env.example` (#24).
 - `FixedRateAdapter.from_pair_strings()` now raises `FxRateError` identifying the
   pair when a rate is nonnumeric, nonfinite or nonpositive, or both currencies are
   the same (#42).

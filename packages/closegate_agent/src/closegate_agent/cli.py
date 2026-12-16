@@ -42,8 +42,13 @@ def doctor() -> None:
     anth = AnthropicSettings()
     failed: list[str] = []
 
-    if anth.anthropic_api_key:
-        masked = anth.anthropic_api_key[:8] + "…"
+    key = anth.anthropic_api_key
+    if "..." in key:
+        message = "ANTHROPIC_API_KEY is still the placeholder from .env.example"
+        failed.append(message)
+        console.print(f"[red]✗[/red] {message} — set a real key in .env")
+    elif key:
+        masked = (key[:8] if len(key) > 8 else "") + "…"
         console.print(f"[green]✓[/green] ANTHROPIC_API_KEY set ({masked})")
     else:
         failed.append("ANTHROPIC_API_KEY missing")
