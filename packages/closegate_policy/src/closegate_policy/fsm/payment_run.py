@@ -72,11 +72,12 @@ PAYMENT_RUN_FSM = StateMachine(
             tier=Tier.T3,
             requires_distinct_actor=True,
             requires_distinct_human=True,
+            requires_distinct_originator=True,
             description=(
                 "Payer submits to the bank / ACH. T3 dual-HITL: payer must be "
-                "human AND distinct from the approver. Combined with the T2 "
-                "approve check (approver ≠ requestor), this enforces the "
-                "canonical requestor ≠ approver ≠ payer chain."
+                "human AND distinct from the approver and from the requestor "
+                "(originator). This enforces the canonical requestor ≠ approver "
+                "≠ payer chain."
             ),
         ),
         Transition(

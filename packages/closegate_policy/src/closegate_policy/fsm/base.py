@@ -42,6 +42,8 @@ class Transition:
         actor recorded on the source-state record (SoD).
       - `requires_distinct_human`: like above but the second actor must
         be a human (used for T3 dual-approval).
+      - `requires_distinct_originator`: caller-actor must differ from the
+        actor that created the record (payment-run SoD).
       - `system_only`: only the engine actor can fire this (e.g. expiry
         sweeper).
       - `only_originator`: only the actor that created the record can
@@ -56,6 +58,7 @@ class Transition:
     tier: Tier
     requires_distinct_actor: bool = False
     requires_distinct_human: bool = False
+    requires_distinct_originator: bool = False
     system_only: bool = False
     only_originator: bool = False
     timeout_seconds: int | None = None
@@ -200,6 +203,15 @@ class StateMachine:
             raise TransitionError(
                 f"FSM {self.name!r}: transition {name!r} requires distinct actor "
                 f"(SoD: {actor_id!r} == previous {previous_actor_id!r})"
+            )
+        if (
+            t.requires_distinct_originator
+            and originator_id is not None
+            and actor_id == originator_id
+        ):
+            raise TransitionError(
+                f"FSM {self.name!r}: transition {name!r} requires distinct actor "
+                f"(SoD: {actor_id!r} == originator {originator_id!r})"
             )
         if t.requires_distinct_human:
             if actor_kind != "human":

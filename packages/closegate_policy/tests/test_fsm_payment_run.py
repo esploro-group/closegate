@@ -57,6 +57,7 @@ def test_submit_is_t3_distinct_human_and_distinct_actor():
     assert t.tier is Tier.T3
     assert t.requires_distinct_actor is True
     assert t.requires_distinct_human is True
+    assert t.requires_distinct_originator is True
 
 
 def test_settle_and_fail_are_system_only():
@@ -111,6 +112,19 @@ def test_payer_cannot_be_approver():
             actor_id="human:bob",
             actor_kind="human",
             previous_actor_id="human:bob",  # bob was the approver
+        )
+
+
+def test_payer_cannot_be_requestor():
+    """APPROVED → SUBMITTED requires payer ≠ requestor (originator)."""
+    with pytest.raises(TransitionError, match="SoD"):
+        PAYMENT_RUN_FSM.transition(
+            from_state=APPROVED,
+            name="submit",
+            actor_id="human:alice",
+            actor_kind="human",
+            previous_actor_id="human:bob",
+            originator_id="human:alice",
         )
 
 

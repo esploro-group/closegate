@@ -226,6 +226,21 @@ def test_real_fsm_sod_transitions_refuse_same_actor(fsm: StateMachine):
 
 
 @pytest.mark.parametrize("fsm", _REAL_FSMS, ids=lambda f: f.name)
+def test_real_fsm_distinct_originator_transitions_refuse_originator(fsm: StateMachine):
+    """Every requires_distinct_originator transition refuses (actor == originator)."""
+    for t in fsm.transitions:
+        if not t.requires_distinct_originator:
+            continue
+        with pytest.raises(TransitionError, match="SoD"):
+            fsm.transition(
+                from_state=t.from_state,
+                name=t.name,
+                actor_id="alice",
+                originator_id="alice",
+            )
+
+
+@pytest.mark.parametrize("fsm", _REAL_FSMS, ids=lambda f: f.name)
 def test_real_fsm_dual_human_transitions_refuse_non_humans(fsm: StateMachine):
     for t in fsm.transitions:
         if not t.requires_distinct_human:
@@ -277,6 +292,7 @@ def test_real_fsm_unrestricted_transitions_accept_any_actor(fsm, actor):
         if (
             t.requires_distinct_actor
             or t.requires_distinct_human
+            or t.requires_distinct_originator
             or t.system_only
             or t.only_originator
         ):

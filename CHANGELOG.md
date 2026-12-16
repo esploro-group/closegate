@@ -67,6 +67,7 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Fixed
 
+- `PAYMENT_RUN_FSM` submit now rejects a payer who is the requestor, closing the requestor ≠ approver ≠ payer gap (#86).
 - `closegate-agent doctor` now flags placeholder Anthropic API keys copied from `.env.example` (#24).
 - `recon`, `state`, and `audit tail` now prompt users to seed missing or incomplete
   databases without creating a file. `validate` reports missing tables cleanly (#22).
