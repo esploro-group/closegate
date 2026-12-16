@@ -115,7 +115,9 @@ def test_stale_quote_cannot_auto_confirm(service):
 
 @pytest.mark.parametrize("rate", ["0", "-1", "NaN", "Infinity"])
 def test_invalid_rate_requires_review(service, rate):
-    service.fx = FixedRateAdapter.from_pair_strings({"GBP:USD": rate, "EUR:USD": "1.10"})
+    service.fx = FixedRateAdapter(
+        rates={("GBP", "USD"): Decimal(rate), ("EUR", "USD"): Decimal("1.10")}
+    )
     _pair(service.settings, "GBP", "100", "100")
     result = service.run_recon_pass(ENGINE)
     assert "invalid rate" in result.fx_errors["GL-GBP"]

@@ -75,6 +75,7 @@ def test_fixed_from_pair_strings_parses_policy_yaml_format():
         }
     )
     assert a.get_rate("EUR", "USD", date(2026, 5, 22)).rate == Decimal("1.10")
+    assert a.get_rate("USD", "EUR", date(2026, 5, 22)).rate == Decimal("1") / Decimal("1.10")
     assert a.get_rate("GBP", "USD", date(2026, 5, 22)).rate == Decimal("1.27")
     assert a.get_rate("USD", "JPY", date(2026, 5, 22)).rate == Decimal("150.5")
 
@@ -82,6 +83,18 @@ def test_fixed_from_pair_strings_parses_policy_yaml_format():
 def test_fixed_from_pair_strings_rejects_bad_format():
     with pytest.raises(FxRateError, match="FROM:TO"):
         FixedRateAdapter.from_pair_strings({"badformat": "1.10"})
+
+
+@pytest.mark.parametrize("value", ["0", "-1.1", "abc", "NaN", "Infinity", Decimal("sNaN")])
+def test_fixed_from_pair_strings_rejects_invalid_rate(value):
+    with pytest.raises(FxRateError, match="EUR:USD"):
+        FixedRateAdapter.from_pair_strings({"EUR:USD": value})
+
+
+@pytest.mark.parametrize("pair", ["USD:USD", "usd:USD"])
+def test_fixed_from_pair_strings_rejects_same_currency(pair):
+    with pytest.raises(FxRateError, match=pair):
+        FixedRateAdapter.from_pair_strings({pair: "1.00"})
 
 
 def test_fixed_case_insensitive():

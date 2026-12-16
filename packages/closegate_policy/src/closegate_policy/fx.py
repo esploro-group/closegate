@@ -35,7 +35,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Protocol, runtime_checkable
 
 from .clock import gate_now_utc
@@ -157,16 +157,28 @@ class FixedRateAdapter:
         cls,
         pairs: dict[str, str | Decimal] | None = None,
     ) -> FixedRateAdapter:
-        """Build from ``{"EUR:USD": "1.10", ...}`` strings (the policy.yaml shape)."""
+        """Build from ``{"EUR:USD": "1.10", ...}`` strings (the policy.yaml shape).
+
+        Each pair must name two different currencies and have a finite, positive rate.
+        Invalid entries raise ``FxRateError`` with the offending pair.
+        """
         rates: dict[tuple[str, str], Decimal] = {}
         for key, value in (pairs or {}).items():
             try:
-                src, dst = key.split(":", 1)
+                src, dst = key.upper().split(":", 1)
             except ValueError as exc:
                 raise FxRateError(
                     f"FixedRateAdapter pair {key!r} must use 'FROM:TO' format"
                 ) from exc
-            rates[(src.upper(), dst.upper())] = Decimal(str(value))
+            if src == dst:
+                raise FxRateError(f"FixedRateAdapter pair {key!r} must use different currencies")
+            try:
+                rate = Decimal(str(value))
+            except InvalidOperation as exc:
+                raise FxRateError(f"Invalid fixed FX rate for {key!r}: expected a number") from exc
+            if not rate.is_finite() or rate <= 0:
+                raise FxRateError(f"Fixed FX rate for {key!r} must be finite and positive")
+            rates[(src, dst)] = rate
         return cls(rates=rates)
 
     def get_rate(

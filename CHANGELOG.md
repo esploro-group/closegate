@@ -56,6 +56,9 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Fixed
 
+- `FixedRateAdapter.from_pair_strings()` now raises `FxRateError` identifying the
+  pair when a rate is nonnumeric, nonfinite or nonpositive, or both currencies are
+  the same (#42).
 - `Money.to_minor()` now raises `ValueError` when the amount has more precision
   than the currency supports, instead of silently rounding half-even; call
   `quantize_to_currency()` first to round explicitly.
