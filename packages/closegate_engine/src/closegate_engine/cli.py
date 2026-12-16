@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import typer
@@ -797,6 +798,23 @@ def impact_calc(
         console.print(blob)
 
 
+def _missing_tables(cx: sqlite3.Connection) -> set[str]:
+    tables = {r[0] for r in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    return {"actors", "entries", "matches", "audit_events"} - tables
+
+
+def _require_seeded(db_path: Path) -> None:
+    if not db_path.is_file():
+        console.print("[red]✗[/red] Database not found — run `closegate-engine seed` first")
+        raise typer.Exit(code=1)
+    with closing(sqlite3.connect(db_path)) as cx:
+        if _missing_tables(cx):
+            console.print(
+                "[red]✗[/red] Database missing tables — run `closegate-engine seed` first"
+            )
+            raise typer.Exit(code=1)
+
+
 def _entries_count(cx: sqlite3.Connection) -> int:
     return cx.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
 
@@ -934,36 +952,33 @@ def validate() -> None:
     else:
         cx = dbmod.connect(settings.db_path)
         try:
-            tables = {r[0] for r in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            required = {"actors", "entries", "matches", "audit_events"}
-            missing = required - tables
+            missing = _missing_tables(cx)
             if missing:
                 failed.append(f"missing tables: {missing}")
                 console.print(f"[red]✗[/red] missing tables: {missing}")
             else:
                 console.print("[green]✓[/green] schema applied (all tables present)")
+                n_entries = _entries_count(cx)
+                console.print(f"[green]✓[/green] entries loaded: {n_entries}")
 
-            n_entries = _entries_count(cx)
-            console.print(f"[green]✓[/green] entries loaded: {n_entries}")
-
-            # 4. Append-only triggers fire.
-            cx.execute(
-                "INSERT INTO audit_events(actor_id, event_type) VALUES (?, ?)",
-                ("engine:v1", "VALIDATE_PROBE"),
-            )
-            audit_id = cx.execute("SELECT last_insert_rowid()").fetchone()[0]
-            try:
-                cx.execute("UPDATE audit_events SET rationale='x' WHERE id=?", (audit_id,))
-                failed.append("audit_no_update trigger missing")
-                console.print("[red]✗[/red] audit_events accepted UPDATE — trigger missing")
-            except sqlite3.IntegrityError:
-                console.print("[green]✓[/green] audit_no_update trigger fires")
-            try:
-                cx.execute("DELETE FROM audit_events WHERE id=?", (audit_id,))
-                failed.append("audit_no_delete trigger missing")
-                console.print("[red]✗[/red] audit_events accepted DELETE — trigger missing")
-            except sqlite3.IntegrityError:
-                console.print("[green]✓[/green] audit_no_delete trigger fires")
+                # 4. Append-only triggers fire.
+                cx.execute(
+                    "INSERT INTO audit_events(actor_id, event_type) VALUES (?, ?)",
+                    ("engine:v1", "VALIDATE_PROBE"),
+                )
+                audit_id = cx.execute("SELECT last_insert_rowid()").fetchone()[0]
+                try:
+                    cx.execute("UPDATE audit_events SET rationale='x' WHERE id=?", (audit_id,))
+                    failed.append("audit_no_update trigger missing")
+                    console.print("[red]✗[/red] audit_events accepted UPDATE — trigger missing")
+                except sqlite3.IntegrityError:
+                    console.print("[green]✓[/green] audit_no_update trigger fires")
+                try:
+                    cx.execute("DELETE FROM audit_events WHERE id=?", (audit_id,))
+                    failed.append("audit_no_delete trigger missing")
+                    console.print("[red]✗[/red] audit_events accepted DELETE — trigger missing")
+                except sqlite3.IntegrityError:
+                    console.print("[green]✓[/green] audit_no_delete trigger fires")
         finally:
             cx.close()
 
@@ -1112,6 +1127,7 @@ def audit_verify() -> None:
 def audit_tail(n: int = typer.Option(50, "-n", help="Number of events to show.")) -> None:
     """Print the last N audit events."""
     settings = load_settings()
+    _require_seeded(settings.db_path)
     cx = dbmod.connect(settings.db_path)
     rows = cx.execute(
         "SELECT id, ts, actor_id, event_type, match_id, rationale FROM audit_events "
@@ -1138,6 +1154,7 @@ def audit_tail(n: int = typer.Option(50, "-n", help="Number of events to show.")
 def recon_run() -> None:
     """Run a recon pass. Persists proposals, auto-confirms where the policy allows."""
     settings = load_settings()
+    _require_seeded(settings.db_path)
     spec = load_matching_spec(settings.matching_spec_path)
     service = ReconciliationService(settings, spec)
     actor = Actor(id="engine:v1", kind=ActorKind.ENGINE, display_name="Reconciliation Engine v1")
@@ -1171,6 +1188,7 @@ def recon_run() -> None:
 def state_show() -> None:
     """Print KPIs: entry-state and match-state counts."""
     settings = load_settings()
+    _require_seeded(settings.db_path)
     spec = load_matching_spec(settings.matching_spec_path)
     service = ReconciliationService(settings, spec)
     counts = service.state_counts()
