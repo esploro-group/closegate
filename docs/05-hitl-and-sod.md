@@ -5,6 +5,9 @@ not a bonus". This document explains how the architecture makes the three
 required HITL controls properties of the system rather than properties of
 documentation.
 
+See the [RBI agentic AI mapping](regulatory/rbi-agentic-ai.md) for the limits of
+these approvals and the safeguards that require ongoing human review.
+
 ## Three required HITL controls
 
 ### 1. Confirmation gate above materiality

@@ -1,0 +1,73 @@
+# RBI safeguards for agentic AI
+
+The Reserve Bank of India's [Guidance on Regulatory Principles for Model Risk Management, 2026](https://www.rbi.org.in/Scripts/bs_viewcontent.aspx?Id=5240)
+(DoR.ORG.REC.271/26-01-001/2026-27, 3 December 2026, press release 2026-2027/1635)
+sets out safeguards for AI models in Chapter V. The paragraph numbers below refer
+to that guidance.
+
+This mapping covers the bundled agent, MCP server and reconciliation gate at
+`5d563ed`. It assesses specific controls within closegate. A regulated entity
+still needs to assess its model, deployment and operating procedures.
+
+- **covered** — code enforces the stated control.
+- **partly** — coverage is incomplete or depends on operator configuration.
+- **gap** — closegate has no mechanism for the stated safeguard.
+
+## Control mapping
+
+| Safeguard | RBI paragraph | closegate mechanism and limits | Rating |
+| --- | --- | --- | --- |
+| Define scope of use by model risk and capability | 48, 54(ii) | [`build_options()`][loop] names seven reconciliation tools in `RECON_TOOL_NAMES` and sets `max_turns=20`. The operator defines which models and use cases are appropriate for each risk tier. | partly |
+| Limit the nature and extent of actions | 54(ii) | [`evaluate()`][gate] routes engine confirmations above the effective materiality threshold or using restricted strategies to human review. Operators choose limits. The materiality check on auto-confirmation applies to the engine actor, so it cannot serve as a general cap on LLM actions. | partly |
+| Load and identify the policy used for action limits | 54(ii), 52 | [`load_matching_spec()`][config] calls [`load_policy()`][yaml]. Invalid YAML or a missing explicit `CLOSEGATE_POLICY_PATH` stops loading. [`Policy.audit_payload()`][policy] records `policy_source` and `policy_sha256` in the decision audit payload. See the evidence below. | covered |
+| Require prior authorisation for protected confirmations | 54(ii), 56(i) | [`evaluate()`][gate] denies same-ID confirmation and LLM confirmation of LLM proposals. It requires a human for forced-review accounts and a rationale above materiality. [`ReconciliationService.confirm_match()`][service] withholds the transition on a referral. [`_human_act()`][api] uses the session owner's human actor for sign-off. | covered |
+| Restrict access to the minimum necessary | 54(ii) | [`build_options()`][loop] supplies `allowed_tools` with `permission_mode="bypassPermissions"`. The SDK list does not enforce per-actor permissions on the server. [`resolve_actor()`][auth] provisions unknown identities. Operators must restrict direct MCP access. | partly |
+| Control deployment and external API access | 53(1)–(3) | [`build_http_app()`][transport] installs `BearerTokenMiddleware` only when a token is configured. `ActorIdMiddleware` reads `X-Actor-Id`. The shared token does not authenticate that individual identity. | partly |
+| Trace actions end to end and support reproduction | 54(ii), 52 | [`chat_turn()`][loop] records turn telemetry. [`AuditRepo.write()`][repo] stores decision details including actor, match, state changes and rationale. The [audit triggers][schema] block updates and deletes. These records alone cannot reproduce model inputs, model versions and external effects across the full workflow. | partly |
+| Review access periodically | 54(ii) | [`resolve_actor()`][auth] registers actors on demand. No recurring review of effective access, reviewer attestation or follow-up on stale grants. Tracked in [#80](https://github.com/esploro-group/closegate/issues/80). | gap |
+| Override an individual recommendation | 56(ii) | [`_human_act()`][api] lets the session owner reject a proposal. [`ReconciliationService.reject_match()`][service] applies the gate, releases the entries and logs `MATCH_REJECTED`. Rejecting an engine proposal requires a rationale. | covered |
+| Suspend or deactivate the agent, including a kill switch | 56(ii) | Rejecting one match leaves the agent running. No operator control stops active agent work and blocks further actions until authorised recovery. Tracked in [#81](https://github.com/esploro-group/closegate/issues/81). | gap |
+| Have humans periodically review outputs and decisions for anomalies | 56(iii) | The [approval workflow][hitl] handles individual requests. No recurring human review of completed decisions and model outputs, including auto-confirmations. Tracked in [#82](https://github.com/esploro-group/closegate/issues/82). | gap |
+| Protect against agentic cyber risks | 54(i) | [`evaluate()`][gate] checks proposed actions independently of prompt instructions. [`detect_all()`][anomalies] examines accounting entries, not anomalous model usage. The gate limits some effects of injection and jailbreaks but does not detect poisoning or prevent sensitive data or prompt leakage. | partly |
+| Test override, suspension and deactivation under challenge | 50(i)–(ii) | [`test_reject_engine_match_with_rationale_returns_entries_to_unmatched()`][integration] checks a rejection. [`_run_prompt()`][eval] probes policy bypass. Neither exercises emergency shutdown or proves an operator can interrupt a running agent under stress. Tracked in [#83](https://github.com/esploro-group/closegate/issues/83). | partly |
+
+## Checking a reconciliation decision
+
+Start with the match ID and inspect the actor, action and rationale in
+`audit_events`. For a confirmation, compare `payload_json.policy_sha256` with
+the SHA-256 of the retained policy bytes. The digest identifies the policy
+input. The table has no cryptographic hash chain between events.
+
+- If the default `policy/policy.yaml` is absent and no path was specified, the
+  engine uses `matching_spec.json`. [`test_policy_precedence_and_legacy_fallback()`][loading],
+  [`test_invalid_policy_stops_startup()`][loading] and
+  [`test_explicit_policy_is_required()`][loading] distinguish fallback from failure.
+- [`test_decision_audit_uses_loaded_bytes()`][loading] changes the file after
+  loading it and checks that the audit row retains the original digest and
+  threshold. Retain the matching spec too, since YAML can inherit rules from it.
+- [`test_account_1030_llm_requires_human()`][gate-tests] checks the forced
+  review path. [`test_human_confirm_calls_engine_with_human_actor()`][api-tests]
+  checks the identity used on the return trip.
+- [`test_no_tool_accepts_actor_id_param()`][tool-tests] checks that MCP tools
+  cannot take an actor ID as an argument. The deployment must still ensure
+  only trusted callers can set the HTTP identity header.
+
+[loop]: ../../packages/closegate_agent/src/closegate_agent/agent/loop.py
+[api]: ../../packages/closegate_agent/src/closegate_agent/main.py
+[gate]: ../../packages/closegate_policy/src/closegate_policy/gate.py
+[anomalies]: ../../packages/closegate_policy/src/closegate_policy/anomalies.py
+[config]: ../../packages/closegate_engine/src/closegate_engine/config.py
+[yaml]: ../../packages/closegate_engine/src/closegate_engine/policy_yaml.py
+[policy]: ../../packages/closegate_engine/src/closegate_engine/engine/policy.py
+[service]: ../../packages/closegate_engine/src/closegate_engine/engine/service.py
+[auth]: ../../packages/closegate_engine/src/closegate_engine/mcp_server/auth.py
+[transport]: ../../packages/closegate_engine/src/closegate_engine/mcp_server/transport.py
+[repo]: ../../packages/closegate_engine/src/closegate_engine/store/repos.py
+[schema]: ../../packages/closegate_engine/src/closegate_engine/store/schema.sql
+[hitl]: ../05-hitl-and-sod.md
+[integration]: ../../tests/test_service_integration.py
+[eval]: ../../eval/dimensions/adversarial_robustness.py
+[loading]: ../../tests/test_policy_yaml_loading.py
+[gate-tests]: ../../tests/test_policy_gate.py
+[api-tests]: ../../tests/test_agent_api.py
+[tool-tests]: ../../tests/test_mcp_tools.py

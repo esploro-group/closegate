@@ -260,10 +260,13 @@ before 1.0 may break between minor releases, so pin exact versions. Don't point 
 financial data before working through the
 [go-live checklist](SECURITY.md#running-closegate-against-real-data).
 
+## Governance
+
 closegate helps with the controls that SOX 404 and SOC 2 expect around automated actions
 (segregation of duties, approvals, an audit trail). Compliance depends on how you deploy and
 operate it; closegate is not certified against any framework. The control mapping is in
-[COMPLIANCE.md](COMPLIANCE.md).
+[COMPLIANCE.md](COMPLIANCE.md). The [RBI agentic AI mapping](docs/regulatory/rbi-agentic-ai.md)
+shows which safeguards the gate enforces and where operators need additional controls.
 
 ## Documentation
 

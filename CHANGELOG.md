@@ -6,6 +6,9 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- [RBI agentic AI safeguard mapping](docs/regulatory/rbi-agentic-ai.md) with
+  code references, deployment assumptions and gaps (#79).
+
 - The reconciliation gate loads `policy/policy.yaml` or `CLOSEGATE_POLICY_PATH`,
   validates entity thresholds and sensitive accounts, and records the policy
   source and SHA-256 on decisions. `validate` reports effective materiality (#20).
