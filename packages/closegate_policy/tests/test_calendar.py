@@ -105,6 +105,22 @@ def test_us_civil_independence_day_observed():
     assert not is_business_day(date(2026, 7, 3), Calendar.CIVIL_US)
 
 
+def test_uk_bacs_observes_england_and_wales_bank_holidays():
+    pytest.importorskip("holidays")
+    assert not is_business_day(date(2026, 4, 6), Calendar.UK_BACS)  # Easter Monday
+    assert not is_business_day(date(2026, 8, 31), Calendar.UK_BACS)  # Summer bank holiday
+    # St Andrew's Day is a bank holiday only in Scotland.
+    assert is_business_day(date(2026, 11, 30), Calendar.UK_BACS)
+    assert not is_business_day(date(2027, 3, 29), Calendar.UK_BACS)  # Easter Monday
+    assert not is_business_day(date(2027, 8, 30), Calendar.UK_BACS)  # Summer bank holiday
+    assert is_business_day(date(2027, 3, 30), Calendar.UK_BACS)
+
+
+def test_uk_bacs_next_business_day_skips_easter_weekend():
+    pytest.importorskip("holidays")
+    assert next_business_day(date(2026, 4, 2), Calendar.UK_BACS) == date(2026, 4, 7)
+
+
 # --- Per-entity calendar policy + close-overlap detection ---------------------
 
 

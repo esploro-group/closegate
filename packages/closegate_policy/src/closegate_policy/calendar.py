@@ -255,7 +255,7 @@ def _build_default(calendar: Calendar | str) -> CalendarAdapter:
     if name == "EU_TARGET2":
         return Target2Adapter(name=name)
     if name == "UK_BACS":
-        return HolidaysAdapter(name=name, country="GB")
+        return HolidaysAdapter(name=name, country="GB", subdiv="ENG")
     if name == "JP_BOJ":
         return HolidaysAdapter(name=name, country="JP")
     if name == "JP_TSE":

@@ -44,7 +44,7 @@ Built-in calendars:
 | `US_NYSE` | NYSE trading days | `pandas_market_calendars` |
 | `US_SIFMA` | SIFMA fixed-income recommendations | `pandas_market_calendars` |
 | `EU_TARGET2` | ECB TARGET2 — Sat/Sun, Jan 1, Good Friday, Easter Monday, May 1, Dec 25/26 | custom (computes Easter) |
-| `UK_BACS` | UK BACS bank business days | `holidays` (country=GB) |
+| `UK_BACS` | Bacs processing days follow England and Wales bank holidays | `holidays` (country=GB, subdiv=ENG) |
 | `JP_BOJ` | Bank of Japan / JP civil closures | `holidays` (country=JP) |
 | `JP_TSE` | Tokyo Stock Exchange trading days (XTKS) | `pandas_market_calendars` |
 | `IN_NSE` | National Stock Exchange of India trading days | `pandas_market_calendars` |
