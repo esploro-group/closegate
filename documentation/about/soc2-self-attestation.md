@@ -87,7 +87,7 @@ absence with target date).
 
 | Aspect | closegate's contribution | Your responsibility | Status |
 |---|---|---|---|
-| Verbatim rule text on every decision | Gate writes the policy rule text + JSON-pointer source into `audit_events.payload_json`: `packages/closegate_engine/src/closegate_engine/store/schema.sql:52-67`. | Internal training so reviewers know how to read the rule text; incident-communication runbook. | `[...]` |
+| Verbatim rule text on every decision | Gate writes the policy rule text + JSON-pointer source into `audit_events.payload_json`: `packages/closegate_engine/src/closegate_engine/store/schema.sql:61-76`. | Internal training so reviewers know how to read the rule text; incident-communication runbook. | `[...]` |
 
 ### CC3 — Risk assessment
 
@@ -113,14 +113,14 @@ absence with target date).
 | Aspect | closegate's contribution | Your responsibility | Status |
 |---|---|---|---|
 | Per-actor identity, transport-bound | `packages/closegate_agent/src/closegate_agent/auth/middleware.py`; OIDC backend stub at `packages/closegate_agent/src/closegate_agent/auth/oidc.py`; header-trust backend with env override at `packages/closegate_agent/src/closegate_agent/auth_backend.py:98-186`. | Operate the IdP (Okta / Azure AD / Google Workspace); enforce MFA; quarterly access review; firewall the engine off the public internet. | `[...]` |
-| Credential revocation | Actor records support deactivation: `packages/closegate_engine/src/closegate_engine/store/schema.sql:11-16`. | Joiner/mover/leaver process tied to your HRIS; named SLA for de-provisioning. | `[...]` |
+| Credential revocation | Actor records support suspension (`status` and `suspended_*` columns at `packages/closegate_engine/src/closegate_engine/store/schema.sql:11-25`). The engine refuses every state change by a suspended actor in the same transaction as the gate and audits each refusal (`packages/closegate_engine/src/closegate_engine/engine/actor_control.py:63-165`). `closegate-engine actor suspend` / `actor resume` writes `ACTOR_SUSPENDED` / `ACTOR_RESUMED` audit rows; a resume needs a different human (`packages/closegate_engine/src/closegate_engine/engine/actor_control.py:190-266`). See [Suspending an agent](../concepts/agent-kill-switch.md). | Joiner/mover/leaver process tied to your HRIS that runs `actor suspend` for leavers; named SLA for de-provisioning; review `actor list --suspended`. | `[...]` |
 
 ### CC7 — System operations
 
 | Aspect | closegate's contribution | Your responsibility | Status |
 |---|---|---|---|
 | Detection of policy violations | Every blocked event writes a `POLICY_VIOLATION` audit row with verbatim rule text. | Page on-call on `POLICY_VIOLATION` spike; incident playbook tested quarterly. | `[...]` |
-| Append-only audit log | `audit_no_update` + `audit_no_delete` triggers at `packages/closegate_engine/src/closegate_engine/store/schema.sql:70-76`. | Backup the DB to immutable cold storage with 7-year retention; document the restore drill. | `[...]` |
+| Append-only audit log | `audit_no_update` + `audit_no_delete` triggers at `packages/closegate_engine/src/closegate_engine/store/schema.sql:79-85`. | Backup the DB to immutable cold storage with 7-year retention; document the restore drill. | `[...]` |
 | Availability — stalled FSM recovery | Recovery sweeper at `packages/closegate_engine/src/closegate_engine/workers/recovery_sweeper.py`. | Monitor sweeper liveness; alert on lag. | `[...]` |
 
 ### CC8 — Change management

@@ -26,8 +26,44 @@ def connect(db_path: Path) -> sqlite3.Connection:
 
 
 def apply_schema(cx: sqlite3.Connection) -> None:
-    """Apply schema.sql idempotently."""
+    """Apply schema.sql idempotently, then upgrade tables created by older releases."""
     cx.executescript(SCHEMA_FILE.read_text())
+    migrate_actor_status(cx)
+
+
+#: Columns added to ``actors`` for the operator kill switch (#81). ``CREATE TABLE
+#: IF NOT EXISTS`` leaves an existing table alone, so a database created before
+#: #81 gets them from :func:`migrate_actor_status`. Keep in step with schema.sql.
+_ACTOR_STATUS_COLUMNS: tuple[tuple[str, str], ...] = (
+    (
+        "status",
+        "TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended'))",
+    ),
+    ("suspended_by", "TEXT"),
+    ("suspended_at", "TEXT"),
+    ("suspension_reason", "TEXT"),
+)
+
+
+def migrate_actor_status(cx: sqlite3.Connection) -> None:
+    """Add the #81 status columns to an ``actors`` table that predates them.
+
+    Idempotent and cheap (one ``PRAGMA table_info``), so the write path calls
+    it too: a server started on an old database without ``apply_schema`` still
+    gets the columns before its first gated write. Existing actors become
+    ``active``. Does nothing when the table does not exist yet.
+    """
+    have = {row[1] for row in cx.execute("PRAGMA table_info(actors)").fetchall()}
+    if not have:
+        return
+    for name, decl in _ACTOR_STATUS_COLUMNS:
+        if name not in have:
+            try:
+                cx.execute(f"ALTER TABLE actors ADD COLUMN {name} {decl}")
+            except sqlite3.OperationalError as exc:
+                # Another connection added it between our PRAGMA and ALTER.
+                if "duplicate column" not in str(exc):
+                    raise
 
 
 @contextmanager

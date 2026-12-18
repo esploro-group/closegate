@@ -134,9 +134,12 @@ sign-off above a threshold, encode that in `policy.yaml` via the
 ### "What if the proposer leaves the company?"
 
 The original audit row stays intact (append-only). New work uses a new
-actor; the old actor's IdP account is deactivated but its actor record
-stays for historical lookup. The recommended pattern is **deactivate, do
-not delete** — the audit row's `actor_id` is forensic evidence.
+actor; deactivate the old actor's IdP account and suspend its actor record
+with `closegate-engine actor suspend human:... --reason "left the company"`,
+so the engine refuses anything it attempts. The record stays for historical
+lookup. The recommended pattern is **suspend, do not delete**: the audit
+row's `actor_id` is forensic evidence. See
+[Suspending an agent](agent-kill-switch.md).
 
 ### "Can a controller bypass SoD in an emergency?"
 

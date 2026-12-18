@@ -19,6 +19,8 @@ from typing import Any
 from closegate_engine.domain.models import (
     Actor,
     ActorKind,
+    ActorRecord,
+    ActorStatus,
     AuditEvent,
     Entry,
     EntrySide,
@@ -252,9 +254,29 @@ class MatchRepo:
         return out
 
 
+def _row_to_actor_record(row: sqlite3.Row) -> ActorRecord:
+    return ActorRecord(
+        id=row["id"],
+        kind=ActorKind(row["kind"]),
+        display_name=row["display_name"],
+        created_at=row["created_at"],
+        status=ActorStatus(row["status"]),
+        suspended_by=row["suspended_by"],
+        suspended_at=row["suspended_at"],
+        suspension_reason=row["suspension_reason"],
+    )
+
+
 class ActorRepo:
     @staticmethod
     def upsert(cx: sqlite3.Connection, actor: Actor) -> None:
+        """Register ``actor`` if it is new. Never touches an existing row.
+
+        ``INSERT OR IGNORE`` on purpose: the service methods and the MCP auth
+        layer call this on every request, so it must not reset ``status`` or
+        any other column of a known actor. A suspended actor stays suspended
+        (#81); only :meth:`suspend` and :meth:`resume` change the status.
+        """
         cx.execute(
             "INSERT OR IGNORE INTO actors(id, kind, display_name) VALUES (?, ?, ?)",
             (actor.id, actor.kind.value, actor.display_name),
@@ -266,6 +288,41 @@ class ActorRepo:
         if not row:
             return None
         return Actor(id=row["id"], kind=ActorKind(row["kind"]), display_name=row["display_name"])
+
+    @staticmethod
+    def get_record(cx: sqlite3.Connection, actor_id: str) -> ActorRecord | None:
+        """The stored row for ``actor_id``, with its kill-switch status."""
+        row = cx.execute("SELECT * FROM actors WHERE id=?", (actor_id,)).fetchone()
+        return _row_to_actor_record(row) if row else None
+
+    @staticmethod
+    def list_records(
+        cx: sqlite3.Connection, *, status: ActorStatus | None = None
+    ) -> list[ActorRecord]:
+        sql = "SELECT * FROM actors"
+        params: tuple = ()
+        if status is not None:
+            sql += " WHERE status=?"
+            params = (status.value,)
+        rows = cx.execute(sql + " ORDER BY id", params).fetchall()
+        return [_row_to_actor_record(r) for r in rows]
+
+    @staticmethod
+    def suspend(cx: sqlite3.Connection, actor_id: str, *, by: str, at: str, reason: str) -> None:
+        cx.execute(
+            "UPDATE actors SET status='suspended', suspended_by=?, suspended_at=?, "
+            "suspension_reason=? WHERE id=?",
+            (by, at, reason, actor_id),
+        )
+
+    @staticmethod
+    def resume(cx: sqlite3.Connection, actor_id: str) -> None:
+        """Clear the suspension. Its history stays in ``audit_events``."""
+        cx.execute(
+            "UPDATE actors SET status='active', suspended_by=NULL, suspended_at=NULL, "
+            "suspension_reason=NULL WHERE id=?",
+            (actor_id,),
+        )
 
 
 class AuditRepo:

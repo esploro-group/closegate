@@ -75,7 +75,10 @@ def resolve_actor(settings: EngineSettings) -> Actor:
         )
     kind = derive_actor_kind(actor_id)
     actor = Actor(id=actor_id, kind=kind, display_name=actor_id)
-    # Auto-provision if missing (idempotent).
+    # Auto-provision if missing (idempotent). INSERT OR IGNORE, so a known
+    # actor's row, including a suspension (#81), is never reset here. A
+    # suspended actor still resolves: reads stay available, and every write
+    # path refuses it inside its own transaction (engine/actor_control.py).
     cx = dbmod.connect(settings.db_path)
     try:
         if ActorRepo.get(cx, actor_id) is None:

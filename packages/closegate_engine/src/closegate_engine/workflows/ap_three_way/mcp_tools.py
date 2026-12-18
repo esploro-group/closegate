@@ -29,7 +29,9 @@ from pydantic import Field
 from ulid import new as new_ulid
 
 from closegate_engine.config import EngineSettings
+from closegate_engine.domain.errors import ActorSuspended
 from closegate_engine.domain.models import ActorKind
+from closegate_engine.engine.actor_control import actor_tx, refuse_if_suspended
 from closegate_engine.mcp_server.auth import resolve_actor
 from closegate_engine.mcp_server.catalog import catalog_tool
 from closegate_engine.mcp_server.errors import tool_error
@@ -81,6 +83,20 @@ def _approval_envelope(
             "tier": tier,
             "blocked_actor": blocked_actor,
         },
+    }
+
+
+def _suspended_envelope(exc: ActorSuspended, *, actor_id: str) -> dict[str, Any]:
+    """Envelope for a write refused by the operator kill switch (#81)."""
+    return {
+        "policy_violation": {
+            "reason": exc.reason,
+            "rule_text": exc.rule_text,
+            "rule_source": exc.rule_source,
+            "actor": actor_id,
+            "suspended_actor": exc.actor_id,
+            "role": exc.role,
+        }
     }
 
 
@@ -136,12 +152,14 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
         cx = dbmod.connect(settings.db_path)
         try:
             inv = Invoice.model_validate(invoice_payload)
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="ap_ingest_invoice"):
                 InvoiceRepo.upsert(cx, inv)
             return {
                 "ingested_by": actor.id,
                 "invoice": _model_summary(inv),
             }
+        except ActorSuspended as exc:
+            return _suspended_envelope(exc, actor_id=actor.id)
         finally:
             cx.close()
 
@@ -212,9 +230,11 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
                 match_id=_ulid(),
                 proposed_by=actor.id,
             )
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="ap_match_three_way"):
                 ThreeWayMatchRepo.insert(cx, result)
             return {"match": _model_summary(result)}
+        except ActorSuspended as exc:
+            return _suspended_envelope(exc, actor_id=actor.id)
         finally:
             cx.close()
 
@@ -238,7 +258,7 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
             if inv is None:
                 return tool_error(f"Invoice not found: {invoice_id}", code="not_found")
             inv.state = InvoiceState.CODED
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="ap_confirm_invoice_coding"):
                 InvoiceRepo.upsert(cx, inv)
             return {
                 "invoice_id": invoice_id,
@@ -246,6 +266,8 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
                 "confirmed_by": actor.id,
                 "rationale": rationale,
             }
+        except ActorSuspended as exc:
+            return _suspended_envelope(exc, actor_id=actor.id)
         finally:
             cx.close()
 
@@ -286,7 +308,7 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
                 )
 
             inv.state = InvoiceState.APPROVED_FOR_PAYMENT
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="ap_approve_invoice_for_payment"):
                 InvoiceRepo.upsert(cx, inv)
             return {
                 "invoice_id": invoice_id,
@@ -294,6 +316,8 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
                 "approved_by": actor.id,
                 "rationale": rationale,
             }
+        except ActorSuspended as exc:
+            return _suspended_envelope(exc, actor_id=actor.id)
         finally:
             cx.close()
 
@@ -357,9 +381,11 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
                 target_settlement_date=target_dt,
                 entity_id=entity_id,
             )
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="ap_propose_payment_run"):
                 PaymentRunRepo.upsert(cx, pr)
             return {"payment_run": _model_summary(pr)}
+        except ActorSuspended as exc:
+            return _suspended_envelope(exc, actor_id=actor.id)
         finally:
             cx.close()
 
@@ -403,9 +429,23 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
             pr.state = PaymentRunState.APPROVED
             pr.approved_by = actor.id
             pr.rationale = rationale
-            with dbmod.tx(cx):
-                PaymentRunRepo.upsert(cx, pr)
+            with actor_tx(cx, actor.id, action="ap_approve_payment_run"):
+                # A run requested by an actor that is now suspended stays parked
+                # until it is resumed (#81).
+                refusal = refuse_if_suspended(
+                    cx,
+                    pr.requested_by,
+                    acting_actor_id=actor.id,
+                    action="ap_approve_payment_run",
+                    role="requester",
+                )
+                if refusal is None:
+                    PaymentRunRepo.upsert(cx, pr)
+            if refusal is not None:
+                return _suspended_envelope(refusal, actor_id=actor.id)
             return {"payment_run": _model_summary(pr)}
+        except ActorSuspended as exc:
+            return _suspended_envelope(exc, actor_id=actor.id)
         finally:
             cx.close()
 
@@ -446,8 +486,22 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
             pr.submitted_by = actor.id
             pr.submitted_at = gate_now_utc()
             pr.rationale = rationale
-            with dbmod.tx(cx):
-                PaymentRunRepo.upsert(cx, pr)
+            with actor_tx(cx, actor.id, action="ap_submit_payment_run"):
+                # A run requested by an actor that is now suspended stays parked
+                # until it is resumed (#81).
+                refusal = refuse_if_suspended(
+                    cx,
+                    pr.requested_by,
+                    acting_actor_id=actor.id,
+                    action="ap_submit_payment_run",
+                    role="requester",
+                )
+                if refusal is None:
+                    PaymentRunRepo.upsert(cx, pr)
+            if refusal is not None:
+                return _suspended_envelope(refusal, actor_id=actor.id)
             return {"payment_run": _model_summary(pr)}
+        except ActorSuspended as exc:
+            return _suspended_envelope(exc, actor_id=actor.id)
         finally:
             cx.close()

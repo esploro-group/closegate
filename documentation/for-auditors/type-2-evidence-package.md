@@ -72,7 +72,7 @@ primary key) so a sampling spreadsheet can reference back to the
 source row.
 
 The append-only triggers at
-`packages/closegate_engine/src/closegate_engine/store/schema.sql:70-76`
+`packages/closegate_engine/src/closegate_engine/store/schema.sql:79-85`
 guarantee that the rows the export samples cannot have been silently
 edited after the fact.
 

@@ -47,11 +47,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from closegate_policy.clauses import PolicyClause, PolicyReason
+from closegate_policy.clauses import ACTOR_SUSPENDED_CLAUSE, PolicyClause, PolicyReason
 from closegate_policy.clock import gate_now_utc
 
 from closegate_engine.config import EngineSettings, load_matching_spec
 from closegate_engine.domain.models import Actor, AuditEvent
+from closegate_engine.engine.actor_control import actor_tx
 from closegate_engine.engine.policy import Policy
 from closegate_engine.mcp_server.auth import derive_actor_kind
 from closegate_engine.store import db as dbmod
@@ -410,6 +411,27 @@ class ToolGate:
                 actor_id = "engine:v1"  # unknown prefix: attribute the denial to the gate
                 payload["asserted_actor"] = call.actor_id
             _ensure_actor(cx, actor_id)
+            # Operator kill switch (#81), read in this transaction: a suspended
+            # actor is denied whatever the map says, and cannot use an approval.
+            record = ActorRepo.get_record(cx, actor_id)
+            if record is not None and record.is_suspended:
+                clause = ACTOR_SUSPENDED_CLAUSE
+                decision, reason = "deny", clause.reason.value
+                text, source = clause.rule_text, clause.rule_source
+                detail = (
+                    f"{actor_id} was suspended by {record.suspended_by} at "
+                    f"{record.suspended_at}: {record.suspension_reason}"
+                )
+                payload.update(
+                    gate_decision=payload["decision"],
+                    gate_reason=payload["reason"],
+                    decision=decision,
+                    reason=reason,
+                    rule_text=text,
+                    rule_source=source,
+                    detail=detail,
+                    suspended_actor=actor_id,
+                )
             request_id: str | None = None
             if decision == "requires_human_approval":
                 approved = _usable_approval(cx, call.fingerprint, now)
@@ -482,7 +504,7 @@ class ToolGate:
             raise ToolGateError("Only a human: actor can approve a tool call.")
         if not rationale.strip():
             raise ToolGateError("An approval needs a rationale.")
-        with closing(self._connect()) as cx, dbmod.tx(cx):
+        with closing(self._connect()) as cx, actor_tx(cx, approver_id, action="toolgate_approve"):
             requests = [
                 (row, _payload(row))
                 for row in _rows(cx, EVENT_APPROVAL_REQUIRED)

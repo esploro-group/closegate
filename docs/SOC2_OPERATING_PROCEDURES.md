@@ -77,7 +77,7 @@ Slack post on `#closegate-controls`
 | `soc2-monitor.json` (GH artifact) | 1 year | GitHub Actions artifact | Required by CC4.2 |
 | `evidence.zip` (PBC bundles) | 7 years | Object storage | Auditor PBC list |
 
-The audit-log trigger configuration in `schema.sql:70-76` enforces
+The audit-log trigger configuration in `schema.sql:79-85` enforces
 append-only at the database level. Even an operator with full DB
 credentials cannot edit historical rows. This is the core CC7.3 control.
 

@@ -71,6 +71,7 @@ This applies to:
 | `ENGINE_LLM_DISAGREE_HOLD` | `matching_spec.json#/override_policy` |
 | `MISSING_RATIONALE` | `pe-brief.md#/required-hitl-controls/override-logging` |
 | `STATE_INVALID` | `system` (not from the spec — internal invariant) |
+| `ACTOR_SUSPENDED` | `system` (operator kill switch, #81 — internal invariant) |
 
 The pointers are JSON Pointer (RFC 6901) shaped to make machine consumption
 straightforward later (e.g. a "click rule_source to highlight in the spec

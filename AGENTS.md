@@ -78,7 +78,8 @@ uv run closegate-engine --help
 - `packages/closegate_engine/`: SQLite book of record, matchers, the `closegate-engine` CLI and
   the MCP server.
   - `engine/`: `service.py` (`ReconciliationService`, every state change), `policy.py` (adapter
-    to the gate), `pipeline.py` and `matchers/`.
+    to the gate), `actor_control.py` (operator kill switch: `actor_tx()` wraps every write),
+    `pipeline.py` and `matchers/`.
   - `mcp_server/`: `server.py` (FastMCP app), `tools.py`, `catalog.py` (title, tier and
     annotations for every tool), `auth.py` (actor identity), `transport.py` (stdio and HTTP).
   - `store/`: `schema.sql` (including the append-only triggers on `audit_events`), `repos.py`.
@@ -113,6 +114,9 @@ uv run closegate-engine --help
   enforces this; do not add `actor` or `actor_id` parameters to tools.
 - Every state change goes through `ReconciliationService` and the gate; on a `Deny` the audit
   row is written before the error is raised. Do not add write paths that skip the gate.
+- Open write transactions with `actor_tx()` (`engine/actor_control.py`), not `dbmod.tx()`, so a
+  suspended actor is refused (#81). `tests/test_actor_kill_switch.py` fails if a write tool is
+  added to the MCP catalog without a kill-switch case.
 - Policy decisions carry the verbatim rule text and its source (`docs/adr/0006-verbatim-spec-text.md`).
   Tests assert the exact text; do not paraphrase it.
 - New MCP tools need an entry in `mcp_server/catalog.py` and in `mcp/server.json`;

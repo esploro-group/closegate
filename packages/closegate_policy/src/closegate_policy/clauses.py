@@ -44,6 +44,7 @@ class PolicyReason(str, Enum):
     LLM_PROPOSAL_REQUIRES_HUMAN = "LLM_PROPOSAL_REQUIRES_HUMAN"
     ENGINE_LLM_DISAGREE_HOLD = "ENGINE_LLM_DISAGREE_HOLD"
     MISSING_RATIONALE = "MISSING_RATIONALE"
+    ACTOR_SUSPENDED = "ACTOR_SUSPENDED"
 
 
 class PolicyClause(BaseModel):
@@ -151,6 +152,21 @@ def build_policy_clauses(spec: _SpecLike) -> dict[PolicyReason, PolicyClause]:
     }
 
 
+#: Clause for the operator kill switch (issue #81). A system invariant rather
+#: than a policy-file rule: the engine refuses every state change by a
+#: suspended actor, and every confirmation of work a suspended actor proposed,
+#: whatever ``policy.yaml`` says. Enforced in ``closegate_engine.engine.actor_control``.
+ACTOR_SUSPENDED_CLAUSE = PolicyClause(
+    reason=PolicyReason.ACTOR_SUSPENDED,
+    rule_text=(
+        "An operator has suspended this actor. The engine refuses every state change "
+        "by a suspended actor, and every confirmation of work it proposed, until a "
+        "different human actor resumes it."
+    ),
+    rule_source="system",
+)
+
+
 def common_clauses(
     override_policy: str, source: str, *, override_source: str | None = None
 ) -> dict[PolicyReason, PolicyClause]:
@@ -188,6 +204,7 @@ def common_clauses(
             rule_text=_PDF_OVERRIDE_LOGGING,
             rule_source=_PDF_OVERRIDE_LOGGING_SOURCE,
         ),
+        PolicyReason.ACTOR_SUSPENDED: ACTOR_SUSPENDED_CLAUSE,
     }
 
 

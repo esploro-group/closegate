@@ -6,6 +6,16 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Operator kill switch** (#81). `closegate-engine actor suspend <id> --by human:... --reason ...`
+  suspends an actor; the engine then refuses every state change it attempts (recon, escalation,
+  AP tools and `POST /gate/tool-call`), in the same transaction as the gate, with reason
+  `ACTOR_SUSPENDED` and a `POLICY_VIOLATION` audit row per refusal. Its pending proposals cannot
+  be confirmed until it is resumed; they can be rejected. `actor resume` needs a different human;
+  both commands write audit rows (`ACTOR_SUSPENDED`, `ACTOR_RESUMED`). `actor list` shows status.
+  The `actors` table gains `status`, `suspended_by`, `suspended_at` and `suspension_reason`;
+  existing databases are migrated on open. This makes the CC6.3 claim in `COMPLIANCE.md` true.
+  See [Suspending an agent](documentation/concepts/agent-kill-switch.md).
+
 - **Claude Code and Codex plugin** (`.claude-plugin/`, `.mcp.json`, `skills/`, `hooks/`): the MCP
   server, four skills (`recon-operator`, `propose-journal-or-payment`, `handle-approval`,
   `read-audit-trail`) and an opt-in PreToolUse hook that asks the gate before the agent calls a

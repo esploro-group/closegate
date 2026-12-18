@@ -98,6 +98,35 @@ class Actor(BaseModel):
         return self.kind == ActorKind.HUMAN
 
 
+class ActorStatus(str, Enum):
+    """Operator kill-switch state of an actor (#81)."""
+
+    ACTIVE = "active"
+    SUSPENDED = "suspended"
+
+
+class ActorRecord(BaseModel):
+    """An ``actors`` row as stored, including its kill-switch status.
+
+    Read from the database only. Callers never pass one in: the engine reads
+    the status inside the write transaction, so a caller cannot claim to be
+    active.
+    """
+
+    id: str
+    kind: ActorKind
+    display_name: str
+    created_at: str | None = None
+    status: ActorStatus = ActorStatus.ACTIVE
+    suspended_by: str | None = None
+    suspended_at: str | None = None
+    suspension_reason: str | None = None
+
+    @property
+    def is_suspended(self) -> bool:
+        return self.status == ActorStatus.SUSPENDED
+
+
 class Match(BaseModel):
     id: str
     entity_id: str | None = None

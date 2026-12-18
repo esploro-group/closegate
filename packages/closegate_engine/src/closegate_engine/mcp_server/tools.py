@@ -16,8 +16,9 @@ from closegate_policy.fx import FxRateError
 from closegate_policy.tiers import Tier, register_tool
 from pydantic import Field
 
-from closegate_engine.domain.errors import PolicyViolation
+from closegate_engine.domain.errors import ActorSuspended, PolicyViolation
 from closegate_engine.domain.models import MatchType
+from closegate_engine.engine.actor_control import actor_tx
 from closegate_engine.engine.service import ReconciliationService
 from closegate_engine.mcp_server.auth import resolve_actor
 from closegate_engine.mcp_server.catalog import catalog_tool
@@ -156,7 +157,7 @@ def _money_str(value: Decimal | None, dp: Decimal = _USD_DP) -> str | None:
 
 def _violation_envelope(exc: PolicyViolation, *, actor_id: str) -> dict[str, Any]:
     """Standard shape for a policy_violation envelope."""
-    return {
+    out: dict[str, Any] = {
         "policy_violation": {
             "reason": exc.reason,
             "rule_text": exc.rule_text,
@@ -164,6 +165,12 @@ def _violation_envelope(exc: PolicyViolation, *, actor_id: str) -> dict[str, Any
             "actor": actor_id,
         }
     }
+    if isinstance(exc, ActorSuspended):
+        # Operator kill switch (#81): name who is suspended, and whether it is
+        # the caller ("actor") or the actor that proposed the match ("proposer").
+        out["policy_violation"]["suspended_actor"] = exc.actor_id
+        out["policy_violation"]["role"] = exc.role
+    return out
 
 
 def _approval_envelope(clause, match) -> dict[str, Any]:
@@ -214,7 +221,10 @@ def register_tools(app, service: ReconciliationService) -> None:
         to fetch the actual proposals.
         """
         actor = resolve_actor(settings)
-        result = service.run_recon_pass(actor)
+        try:
+            result = service.run_recon_pass(actor)
+        except ActorSuspended as exc:
+            return _violation_envelope(exc, actor_id=actor.id)
         out: dict[str, Any] = {
             "matches_proposed": len(result.matches_proposed),
             "auto_confirmed": len(result.auto_confirmed),
@@ -325,7 +335,7 @@ def register_tools(app, service: ReconciliationService) -> None:
 
         cx = dbmod.connect(settings.db_path)
         try:
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="flag_exception", entry_id=entry_id):
                 e = EntryRepo.get(cx, entry_id)
                 if e is None:
                     return tool_error(f"Entry not found: {entry_id}", code="not_found")
@@ -343,6 +353,8 @@ def register_tools(app, service: ReconciliationService) -> None:
                     ),
                 )
             return {"entry_id": entry_id, "state": "EXCEPTION", "rationale": rationale}
+        except ActorSuspended as exc:
+            return _violation_envelope(exc, actor_id=actor.id)
         finally:
             cx.close()
 
@@ -579,7 +591,7 @@ def register_tools(app, service: ReconciliationService) -> None:
                 return tool_error(f"match not found: {match_id}", code="not_found")
 
             escalation_id = str(new_ulid())
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="escalate_match", match_id=match_id):
                 EscalationRepo.insert(
                     cx,
                     escalation_id=escalation_id,
@@ -632,6 +644,8 @@ def register_tools(app, service: ReconciliationService) -> None:
                 "status": "PENDING",
                 "reason": reason,
             }
+        except ActorSuspended as exc:
+            return _violation_envelope(exc, actor_id=actor.id)
         finally:
             cx.close()
 
@@ -752,7 +766,7 @@ def register_tools(app, service: ReconciliationService) -> None:
                         code="sod_violation",
                     )
 
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="resolve_escalation", match_id=row["match_id"]):
                 EscalationRepo.resolve(
                     cx,
                     escalation_id,
@@ -780,5 +794,7 @@ def register_tools(app, service: ReconciliationService) -> None:
                 "status": resolution,
                 "resolved_by": actor.id,
             }
+        except ActorSuspended as exc:
+            return _violation_envelope(exc, actor_id=actor.id)
         finally:
             cx.close()

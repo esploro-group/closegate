@@ -33,8 +33,13 @@ rationale on above-materiality, sensitive-account confirm by non-human.
 
 ### Immediate (within 15 minutes)
 
-1. **Stop the agent service.** `kill -TERM <agent-service-pid>` halts
-   in-flight LLM turns; in-progress gate transactions roll back atomically.
+1. **Suspend the agent, then stop the agent service.**
+   `closegate-engine actor suspend <llm:id> --by <human:you> --reason "SEV-1 <ticket>"`
+   makes the engine refuse every write from that actor on every transport,
+   and its pending proposals cannot be confirmed until it is resumed (see
+   [Suspending an agent](../concepts/agent-kill-switch.md)). Then
+   `kill -TERM <agent-service-pid>` halts in-flight LLM turns; in-progress
+   gate transactions roll back atomically.
 2. **Snapshot the DB.**
    ```sh
    cp data/recon.db data/recon.db.incident-$(date -u +%Y%m%d-%H%M%S)

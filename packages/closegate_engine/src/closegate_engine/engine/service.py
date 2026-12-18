@@ -1,7 +1,8 @@
 """ReconciliationService — the only public mutation API for the engine.
 
 Every state-changing method follows the same pattern:
-  1. Open a transaction (BEGIN IMMEDIATE).
+  1. Open a transaction (BEGIN IMMEDIATE) with ``actor_tx``, which refuses a
+     suspended actor before anything else runs (the operator kill switch, #81).
   2. Load the relevant match/entries.
   3. Run the policy gate.
   4. Branch on the gate's Decision:
@@ -21,10 +22,11 @@ from dataclasses import dataclass, field
 from decimal import ROUND_HALF_EVEN, Decimal
 
 import ulid
+from closegate_policy.clauses import ACTOR_SUSPENDED_CLAUSE
 from closegate_policy.fx import FxRateAdapter, FxRateError
 
 from closegate_engine.config import EngineSettings, MatchingSpec
-from closegate_engine.domain.errors import PolicyViolation
+from closegate_engine.domain.errors import ActorSuspended, PolicyViolation
 from closegate_engine.domain.models import (
     Actor,
     ActorKind,
@@ -38,6 +40,8 @@ from closegate_engine.domain.models import (
     MatchState,
     MatchType,
 )
+from closegate_engine.engine import actor_control
+from closegate_engine.engine.actor_control import actor_tx, refuse_if_suspended
 from closegate_engine.engine.matchers.base import reporting_adapter, reporting_amount
 from closegate_engine.engine.pipeline import run_pipeline
 from closegate_engine.engine.policy import (
@@ -214,7 +218,7 @@ class ReconciliationService:
 
         cx = self._connect()
         try:
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="run_recon_pass"):
                 ActorRepo.upsert(cx, actor)
                 # Proposer + auto-confirmer are separate engine actors so SoD passes for autos.
                 auto_confirmer = Actor(
@@ -223,6 +227,10 @@ class ReconciliationService:
                     display_name="Engine Auto-Confirm",
                 )
                 ActorRepo.upsert(cx, auto_confirmer)
+                # An operator can suspend auto-confirm on its own: proposals are
+                # still written, but every one waits for a human.
+                auto_record = ActorRepo.get_record(cx, auto_confirmer.id)
+                auto_confirm_suspended = auto_record is not None and auto_record.is_suspended
 
                 gl = EntryRepo.list_by_side(cx, EntrySide.GL)
                 sl = EntryRepo.list_by_side(cx, EntrySide.SL)
@@ -266,6 +274,16 @@ class ReconciliationService:
 
                 # Try auto-confirm on each, using the *separate* auto-confirm actor.
                 for match in proposed:
+                    if auto_confirm_suspended:
+                        refuse_if_suspended(
+                            cx,
+                            auto_confirmer.id,
+                            acting_actor_id=auto_confirmer.id,
+                            action="auto_confirm",
+                            match_id=match.id,
+                        )
+                        requires_approval.append((match, ACTOR_SUSPENDED_CLAUSE))
+                        continue
                     accounts = self._account_codes_for_match(cx, match)
                     decision = self.policy.gate(
                         Action.CONFIRM, match, auto_confirmer, accounts, rationale=None
@@ -345,7 +363,7 @@ class ReconciliationService:
         """Propose a match (typically by the LLM). Always lands in PROPOSED_MATCH."""
         cx = self._connect()
         try:
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="propose_match", entry_id=gl_entry_id):
                 ActorRepo.upsert(cx, actor)
                 gl = EntryRepo.get(cx, gl_entry_id)
                 if gl is None:
@@ -430,7 +448,7 @@ class ReconciliationService:
         violation: PolicyViolation | None = None
         result: ConfirmResult | None = None
         try:
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="confirm_match", match_id=match_id):
                 ActorRepo.upsert(cx, actor)
                 match = MatchRepo.get(cx, match_id)
                 if match is None:
@@ -440,10 +458,26 @@ class ReconciliationService:
                         rule_text=f"Match not found: {match_id}",
                         rule_source="system",
                     )
+                # Work proposed by a suspended actor stays parked until it is
+                # resumed: nobody may confirm it (rejecting it is still allowed).
+                proposer_refusal: ActorSuspended | None = refuse_if_suspended(
+                    cx,
+                    match.proposed_by,
+                    acting_actor_id=actor.id,
+                    action="confirm_match",
+                    role="proposer",
+                    match_id=match_id,
+                )
                 accounts = self._account_codes_for_match(cx, match)
-                decision = self.policy.gate(Action.CONFIRM, match, actor, accounts, rationale)
+                decision = (
+                    None
+                    if proposer_refusal is not None
+                    else self.policy.gate(Action.CONFIRM, match, actor, accounts, rationale)
+                )
 
-                if isinstance(decision, Deny):
+                if proposer_refusal is not None:
+                    violation = proposer_refusal
+                elif isinstance(decision, Deny):
                     AuditRepo.write(
                         cx,
                         AuditEvent(
@@ -522,7 +556,7 @@ class ReconciliationService:
         violation: PolicyViolation | None = None
         result: RejectResult | None = None
         try:
-            with dbmod.tx(cx):
+            with actor_tx(cx, actor.id, action="reject_match", match_id=match_id):
                 ActorRepo.upsert(cx, actor)
                 match = MatchRepo.get(cx, match_id)
                 if match is None:
@@ -577,6 +611,26 @@ class ReconciliationService:
                 raise violation
             assert result is not None
             return result
+        finally:
+            cx.close()
+
+    # ---- Operator kill switch (#81) ------------------------------------------
+
+    def suspend_actor(self, actor_id: str, *, by: Actor | str, reason: str) -> int:
+        """Suspend ``actor_id``; see :func:`actor_control.suspend_actor`. Returns the audit id."""
+        cx = self._connect()
+        try:
+            by_id = by.id if isinstance(by, Actor) else by
+            return actor_control.suspend_actor(cx, actor_id, by=by_id, reason=reason)
+        finally:
+            cx.close()
+
+    def resume_actor(self, actor_id: str, *, by: Actor | str, reason: str) -> int:
+        """Resume ``actor_id``; see :func:`actor_control.resume_actor`. Returns the audit id."""
+        cx = self._connect()
+        try:
+            by_id = by.id if isinstance(by, Actor) else by
+            return actor_control.resume_actor(cx, actor_id, by=by_id, reason=reason)
         finally:
             cx.close()
 

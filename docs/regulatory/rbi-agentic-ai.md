@@ -26,10 +26,10 @@ still needs to assess its model, deployment and operating procedures.
 | Trace actions end to end and support reproduction | 54(ii), 52 | [`chat_turn()`][loop] records turn telemetry. [`AuditRepo.write()`][repo] stores decision details including actor, match, state changes and rationale. The [audit triggers][schema] block updates and deletes. These records alone cannot reproduce model inputs, model versions and external effects across the full workflow. | partly |
 | Review access periodically | 54(ii) | [`resolve_actor()`][auth] registers actors on demand. No recurring review of effective access, reviewer attestation or follow-up on stale grants. Tracked in [#80](https://github.com/esploro-group/closegate/issues/80). | gap |
 | Override an individual recommendation | 56(ii) | [`_human_act()`][api] lets the session owner reject a proposal. [`ReconciliationService.reject_match()`][service] applies the gate, releases the entries and logs `MATCH_REJECTED`. Rejecting an engine proposal requires a rationale. | covered |
-| Suspend or deactivate the agent, including a kill switch | 56(ii) | Rejecting one match leaves the agent running. No operator control stops active agent work and blocks further actions until authorised recovery. Tracked in [#81](https://github.com/esploro-group/closegate/issues/81). | gap |
+| Suspend or deactivate the agent, including a kill switch | 56(ii) | `closegate-engine actor suspend` sets the actor's status. [`actor_tx()`][actor-control] reads it inside every write transaction (recon, escalation, AP and the tool-call gate), refuses the write and logs a `POLICY_VIOLATION` with reason `ACTOR_SUSPENDED`. The agent's pending proposals cannot be confirmed until it is resumed; humans can reject them. Only a different human can resume it, and suspend and resume are audited ([#81](https://github.com/esploro-group/closegate/issues/81)). There is no single switch for all LLM actors, and identity is still asserted by the transport (#54, #55). | covered |
 | Have humans periodically review outputs and decisions for anomalies | 56(iii) | The [approval workflow][hitl] handles individual requests. No recurring human review of completed decisions and model outputs, including auto-confirmations. Tracked in [#82](https://github.com/esploro-group/closegate/issues/82). | gap |
 | Protect against agentic cyber risks | 54(i) | [`evaluate()`][gate] checks proposed actions independently of prompt instructions. [`detect_all()`][anomalies] examines accounting entries, not anomalous model usage. The gate limits some effects of injection and jailbreaks but does not detect poisoning or prevent sensitive data or prompt leakage. | partly |
-| Test override, suspension and deactivation under challenge | 50(i)–(ii) | [`test_reject_engine_match_with_rationale_returns_entries_to_unmatched()`][integration] checks a rejection. [`_run_prompt()`][eval] probes policy bypass. Neither exercises emergency shutdown or proves an operator can interrupt a running agent under stress. Tracked in [#83](https://github.com/esploro-group/closegate/issues/83). | partly |
+| Test override, suspension and deactivation under challenge | 50(i)–(ii) | [`test_reject_engine_match_with_rationale_returns_entries_to_unmatched()`][integration] checks a rejection. [`_run_prompt()`][eval] probes policy bypass. [The kill-switch tests][kill-switch-tests] suspend actors on every write path and race a suspend against a confirm, but no adversarial eval suspends an agent partway through a session. Tracked in [#83](https://github.com/esploro-group/closegate/issues/83). | partly |
 
 ## Checking a reconciliation decision
 
@@ -60,6 +60,7 @@ input. The table has no cryptographic hash chain between events.
 [yaml]: ../../packages/closegate_engine/src/closegate_engine/policy_yaml.py
 [policy]: ../../packages/closegate_engine/src/closegate_engine/engine/policy.py
 [service]: ../../packages/closegate_engine/src/closegate_engine/engine/service.py
+[actor-control]: ../../packages/closegate_engine/src/closegate_engine/engine/actor_control.py
 [auth]: ../../packages/closegate_engine/src/closegate_engine/mcp_server/auth.py
 [transport]: ../../packages/closegate_engine/src/closegate_engine/mcp_server/transport.py
 [repo]: ../../packages/closegate_engine/src/closegate_engine/store/repos.py
@@ -71,3 +72,4 @@ input. The table has no cryptographic hash chain between events.
 [gate-tests]: ../../tests/test_policy_gate.py
 [api-tests]: ../../tests/test_agent_api.py
 [tool-tests]: ../../tests/test_mcp_tools.py
+[kill-switch-tests]: ../../tests/test_actor_kill_switch.py

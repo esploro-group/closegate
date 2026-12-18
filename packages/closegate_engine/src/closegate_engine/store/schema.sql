@@ -9,10 +9,19 @@ PRAGMA foreign_keys=ON;
 PRAGMA synchronous=NORMAL;
 
 CREATE TABLE IF NOT EXISTS actors (
-  id            TEXT PRIMARY KEY,
-  kind          TEXT NOT NULL CHECK(kind IN ('human','engine','llm')),
-  display_name  TEXT NOT NULL,
-  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  id                 TEXT PRIMARY KEY,
+  kind               TEXT NOT NULL CHECK(kind IN ('human','engine','llm')),
+  display_name       TEXT NOT NULL,
+  created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+  -- Operator kill switch (#81). The engine refuses every state change by a
+  -- 'suspended' actor (engine/actor_control.py). Only `closegate-engine actor
+  -- suspend|resume` writes these columns; ActorRepo.upsert() never does.
+  -- Databases created before #81 get the columns from
+  -- store/db.py:migrate_actor_status().
+  status             TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')),
+  suspended_by       TEXT,
+  suspended_at       TEXT,
+  suspension_reason  TEXT
 );
 
 CREATE TABLE IF NOT EXISTS entries (

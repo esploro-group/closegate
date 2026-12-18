@@ -65,6 +65,13 @@ toolgate_app = typer.Typer(
 )
 app.add_typer(toolgate_app, name="toolgate")
 
+actor_app = typer.Typer(
+    name="actor",
+    help="Operator kill switch: suspend, resume and list actors.",
+    no_args_is_help=True,
+)
+app.add_typer(actor_app, name="actor")
+
 
 _RECON_POLICY_BLOCK = """\
 # Reconciliation strategy tolerances (M0 reference workflow).
@@ -1180,7 +1187,13 @@ def recon_run() -> None:
     spec = _operator_spec(settings)
     service = ReconciliationService(settings, spec)
     actor = Actor(id="engine:v1", kind=ActorKind.ENGINE, display_name="Reconciliation Engine v1")
-    result = service.run_recon_pass(actor)
+    from closegate_engine.domain.errors import ActorSuspended
+
+    try:
+        result = service.run_recon_pass(actor)
+    except ActorSuspended as exc:
+        console.print(f"[red]✗[/red] {actor.id} is suspended; resume it with `actor resume`.")
+        raise typer.Exit(code=1) from exc
     console.print(
         f"[green]✓[/green] Recon pass complete\n"
         f"    proposed:           {len(result.matches_proposed)}\n"
@@ -1471,18 +1484,113 @@ def toolgate_approve(
     """
     import os
 
+    from closegate_engine.domain.errors import ActorSuspended
     from closegate_engine.toolgate import ToolGate, ToolGateError
 
     approver = os.environ.get("CLOSEGATE_ACTOR_ID", "")
     try:
         audit_id = ToolGate(load_settings()).approve(request_id, approver, rationale)
-    except ToolGateError as exc:
+    except (ToolGateError, ActorSuspended) as exc:
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=1) from exc
     console.print(
         f"[green]✓[/green] {request_id} approved by {approver} (audit row {audit_id}); "
         "the agent can retry the identical call once within 24 hours."
     )
+
+
+# ---------------------------------------------------------------------------
+# actor: the operator kill switch (#81)
+# ---------------------------------------------------------------------------
+
+_BY_OPTION_HELP = "The human operator, e.g. human:controller (default: $CLOSEGATE_ACTOR_ID)."
+
+
+def _actor_row(record) -> dict:
+    return record.model_dump(mode="json")
+
+
+@actor_app.command("suspend")
+def actor_suspend(
+    actor_id: str = typer.Argument(..., help="Actor to suspend, e.g. llm:recon-agent."),
+    by: str = typer.Option(..., "--by", envvar="CLOSEGATE_ACTOR_ID", help=_BY_OPTION_HELP),
+    reason: str = typer.Option(..., "--reason", help="Why the actor is being suspended."),
+) -> None:
+    """Suspend an actor: the engine refuses every state change it attempts.
+
+    Takes effect for the next write on every transport (MCP stdio and HTTP,
+    the tool-call gate, the Python API), including servers already running.
+    Matches the actor proposed stay PROPOSED_MATCH and cannot be confirmed
+    until it is resumed; they can still be rejected. An id the engine has not
+    seen yet is registered as suspended. Writes an ACTOR_SUSPENDED audit row.
+    """
+    from closegate_engine.domain.errors import ActorControlError
+    from closegate_engine.engine.actor_control import suspend_actor
+
+    settings = load_settings()
+    with closing(dbmod.connect(settings.db_path)) as cx:
+        dbmod.apply_schema(cx)
+        try:
+            audit_id = suspend_actor(cx, actor_id, by=by, reason=reason)
+        except ActorControlError as exc:
+            console.print(f"[red]✗[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+    console.print(f"[green]✓[/green] {actor_id} suspended by {by} (audit row {audit_id}).")
+
+
+@actor_app.command("resume")
+def actor_resume(
+    actor_id: str = typer.Argument(..., help="Suspended actor to resume."),
+    by: str = typer.Option(..., "--by", envvar="CLOSEGATE_ACTOR_ID", help=_BY_OPTION_HELP),
+    reason: str = typer.Option(..., "--reason", help="Why it is safe to resume the actor."),
+) -> None:
+    """Resume a suspended actor. Needs a human other than the actor itself.
+
+    Writes an ACTOR_RESUMED audit row that records the suspension it lifts.
+    """
+    from closegate_engine.domain.errors import ActorControlError
+    from closegate_engine.engine.actor_control import resume_actor
+
+    settings = load_settings()
+    with closing(dbmod.connect(settings.db_path)) as cx:
+        dbmod.apply_schema(cx)
+        try:
+            audit_id = resume_actor(cx, actor_id, by=by, reason=reason)
+        except ActorControlError as exc:
+            console.print(f"[red]✗[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+    console.print(f"[green]✓[/green] {actor_id} resumed by {by} (audit row {audit_id}).")
+
+
+@actor_app.command("list")
+def actor_list(
+    suspended: bool = typer.Option(False, "--suspended", help="Only suspended actors."),
+    json_output: bool = typer.Option(False, "--json", help="Print JSON."),
+) -> None:
+    """List actors with their status."""
+    from closegate_engine.domain.models import ActorStatus
+    from closegate_engine.engine.actor_control import list_actor_records
+
+    settings = load_settings()
+    with closing(dbmod.connect(settings.db_path)) as cx:
+        dbmod.apply_schema(cx)
+        records = list_actor_records(cx, status=ActorStatus.SUSPENDED if suspended else None)
+    if json_output:
+        typer.echo(json.dumps([_actor_row(r) for r in records], indent=2))
+        return
+    table = Table()
+    for col in ("actor", "kind", "status", "suspended by", "suspended at", "reason"):
+        table.add_column(col)
+    for r in records:
+        table.add_row(
+            r.id,
+            r.kind.value,
+            r.status.value,
+            r.suspended_by or "",
+            r.suspended_at or "",
+            r.suspension_reason or "",
+        )
+    console.print(table)
 
 
 if __name__ == "__main__":
