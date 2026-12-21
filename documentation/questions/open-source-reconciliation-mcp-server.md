@@ -4,7 +4,7 @@ description: closegate is the open-source MCP server for GL ↔ subledger reconc
 schema_type: FAQPage
 faq:
   - question: Is there an open-source reconciliation MCP server?
-    answer: Yes. closegate is an Apache-2.0 MCP server for Python 3.12+ with 19 tools for reconciliation, AP three-way matching, escalation and audit queries. Set `CLOSEGATE_ACTOR_ID` and run it from GitHub with `uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" closegate-engine mcp serve --transport stdio`. The Smithery listing is pending.
+    answer: Yes. closegate is an Apache-2.0 MCP server for Python 3.12+ with 19 tools for reconciliation, AP three-way matching, escalation and audit queries. Set `CLOSEGATE_ACTOR_ID` and run it from GitHub with `uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" closegate-engine mcp serve --transport stdio`.
 ---
 
 # Is there an open-source reconciliation MCP server?
@@ -14,9 +14,6 @@ faq:
 exposing 19 tools across tiers T0–T3 for GL ↔ subledger reconciliation,
 AP three-way matching, escalation and audit queries.
 Set `CLOSEGATE_ACTOR_ID` and run it from GitHub with `uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" closegate-engine mcp serve --transport stdio`.
-
-Keep the GitHub source until the [0.1.1 PyPI release](https://github.com/esploro-group/closegate/issues/3).
-After release, you can omit `--from` and its URL. The [Smithery listing is pending](https://github.com/esploro-group/closegate/issues/6).
 
 GitHub: <https://github.com/esploro-group/closegate>. Live docs: <https://docs.esploro.group/closegate/>.
 </div>
@@ -75,12 +72,12 @@ for the deeper comparison.
 |---|---|
 | **Claude Code** | `claude mcp add closegate -e CLOSEGATE_ACTOR_ID=human:you -- uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" closegate-engine mcp serve --transport stdio` |
 | **Claude Desktop / Cursor / VS Code** | Same `uvx` command in the client's MCP config; copy-paste blocks in [`mcp/README.md`](https://github.com/esploro-group/closegate/blob/main/mcp/README.md) |
-| **Smithery** | [`mcp/smithery.yaml`](https://github.com/esploro-group/closegate/blob/main/mcp/smithery.yaml) ([listing pending](https://github.com/esploro-group/closegate/issues/6)) |
+| **Smithery** | [`mcp/smithery.yaml`](https://github.com/esploro-group/closegate/blob/main/mcp/smithery.yaml) (listing pending) |
 | **Docker** | `docker build -t closegate-engine -f deploy/Dockerfile --target engine .` then `docker run --rm -i -e CLOSEGATE_ACTOR_ID=human:you closegate-engine closegate-engine mcp serve --transport stdio` |
 | **LangGraph** | `langchain-mcp-adapters` — [working template](https://github.com/esploro-group/closegate/tree/main/templates/langgraph-recon) |
 | **Mastra** | `@mastra/mcp` — [working template](https://github.com/esploro-group/closegate/tree/main/templates/mastra-recon) |
 
-Full install guide: [MCP registry submission](../about/mcp-registry-submission.md).
+See the [MCP setup guide](https://github.com/esploro-group/closegate/blob/main/mcp/README.md) for client configuration examples.
 
 ## Related
 

@@ -43,8 +43,6 @@ documents you want to read first:
 
 ```bash
 # 1. Spawn the MCP server (or let Claude Desktop / Cursor / Mastra do it for you).
-#    Until the 0.1.1 PyPI release (issue #3) install from GitHub; afterwards
-#    `uvx closegate-engine mcp serve --transport stdio` is enough.
 CLOSEGATE_ACTOR_ID=llm:my-agent \
   uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" \
   closegate-engine mcp serve --transport stdio

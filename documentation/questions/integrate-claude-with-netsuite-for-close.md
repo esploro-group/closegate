@@ -48,9 +48,6 @@ Use `uvx` to inspect the tools from GitHub before configuring the client.
 CLOSEGATE_ACTOR_ID=human:me uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" closegate-engine mcp inspect
 ```
 
-Keep the GitHub source until the [0.1.1 PyPI release](https://github.com/esploro-group/closegate/issues/3).
-After release, you can omit `--from` and its URL. The [Smithery listing is pending](https://github.com/esploro-group/closegate/issues/6).
-
 ### 2. Provision NetSuite
 
 In NetSuite Setup → Integration → Manage Integrations:

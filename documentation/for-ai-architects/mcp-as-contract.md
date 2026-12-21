@@ -44,7 +44,6 @@ The closegate MCP server exposes three primitives:
   the agent layer, not the policy layer.
 
 The contract is the [`server.json` manifest](https://github.com/esploro-group/closegate/blob/main/mcp/server.json).
-The [registry submission guide](../about/mcp-registry-submission.md) tracks publication to the MCP Registry and Smithery.
 
 ## The tier annotations are part of the contract
 
@@ -91,14 +90,10 @@ To start the server from GitHub, set `CLOSEGATE_ACTOR_ID` for the caller and run
 uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" closegate-engine mcp serve --transport stdio
 ```
 
-Keep the GitHub source until the [0.1.1 PyPI release](https://github.com/esploro-group/closegate/issues/3).
-After release, you can omit `--from` and its URL. The [Smithery listing is pending](https://github.com/esploro-group/closegate/issues/6).
-
 | Client | Install |
 |---|---|
 | Claude Desktop | Use the [GitHub configuration](https://github.com/esploro-group/closegate/blob/main/mcp/README.md) in `claude_desktop_config.json`. |
 | Cursor | Use the same command and arguments in `.cursor/mcp.json`. |
-| Smithery CLI | [Listing pending](https://github.com/esploro-group/closegate/issues/6) |
 | LangGraph | `langchain-mcp-adapters` ([template](https://github.com/esploro-group/closegate/tree/main/templates/langgraph-recon)) |
 | Mastra | `@mastra/mcp` ([template](https://github.com/esploro-group/closegate/tree/main/templates/mastra-recon)) |
 | Claude Agent SDK | Native MCP support; spawn the server, bind tools |
