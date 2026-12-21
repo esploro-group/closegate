@@ -17,7 +17,7 @@ help:
 	@echo "  reset         Drop data/recon.db and reseed"
 	@echo "  validate      Pre-flight checks (schema, seed sha256s, spec parses, triggers)"
 	@echo "  test          Run pytest"
-	@echo "  skill-sync    Copy runtime skill -> .claude/skills/recon-operator/"
+	@echo "  skill-sync    Render runtime skill -> .claude/skills/recon-operator/"
 	@echo "  check-ports   Report on ENGINE_PORT/AGENT_PORT/WEB_PORT availability"
 	@echo "  demo          Run the full local demo (auto-picks free ports if defaults are taken)"
 	@echo "  eval          Run the evaluation harness"
@@ -55,10 +55,7 @@ test:
 	uv run pytest -v
 
 skill-sync:
-	@mkdir -p .claude/skills/recon-operator
-	@cp packages/closegate_agent/src/closegate_agent/skills/recon_operator.md \
-	    .claude/skills/recon-operator/SKILL.md
-	@echo "Skill synced to .claude/skills/recon-operator/SKILL.md"
+	@uv run python scripts/skill_sync.py
 
 # Reports per-port status for the three ports demo would use. Doesn't fail —
 # just prints. demo handles auto-bump on its own.

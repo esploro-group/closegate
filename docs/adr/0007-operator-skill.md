@@ -20,10 +20,14 @@ loader (`agent/system_prompt.py`) reads it and substitutes
 `{INJECTED_AT_LOAD: spec.X}` placeholders with verbatim values from the
 parsed `MatchingSpec`. Startup fails if any placeholder fails to resolve.
 
-The same file is also synced to `.claude/skills/recon-operator/SKILL.md`
+The same file is also rendered to `.claude/skills/recon-operator/SKILL.md`
 via `make skill-sync` so reviewers running locally inside Claude Code
-get the same operator behavior we ship in the agent service.
-`tests/test_skill_sync.py` enforces byte-equivalence between the two.
+get the same operator behavior we ship in the agent service. The render
+uses the same loader on the seed spec, so the override policy and hard
+rules are filled in; it also escapes `$<digit>` (Claude Code would read
+`$0` as an argument) and gives the copy a "Use when" description, with
+the runtime's extra front matter fields under `metadata:`.
+`tests/test_skill_sync.py` checks the committed copy equals the render.
 
 ## Consequences
 
@@ -48,7 +52,7 @@ get the same operator behavior we ship in the agent service.
 - **Two surfaces, one source of truth.** The runtime skill (`packages/...`)
   and the Claude Code skill (`.claude/skills/...`) need to stay in sync.
   Mitigated by `make skill-sync` (one command) and
-  `tests/test_skill_sync.py` (byte-equivalence assertion).
+  `tests/test_skill_sync.py` (the committed copy must equal the render).
 - **The placeholder syntax is custom.** `{INJECTED_AT_LOAD: spec.X}` isn't
   Jinja or another standard. We accept this; the substitution is
   deliberately limited and the parser is ~30 lines.

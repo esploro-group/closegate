@@ -96,6 +96,11 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Fixed
 
+- `make skill-sync` now renders `.claude/skills/recon-operator/SKILL.md` instead of copying it
+  (#117): the override policy and hard rules are filled in from the seed spec with the
+  runtime's loader, `$<digit>` is escaped so Claude Code does not read `$0.18` as an argument,
+  the description says when to use it, and the extra fields sit under `metadata:`.
+  `tests/test_skill_sync.py` compares the committed copy with the render.
 - The policy gate now applies the always-human account list and the materiality check to
   REJECT as well as CONFIRM (#85). An engine or `llm:` actor rejecting a match on an
   always-human account (for example 1030) returns `RequireHumanApproval(ACCOUNT_FORCED_HUMAN)`,
