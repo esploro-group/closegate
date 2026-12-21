@@ -12,7 +12,7 @@ faq:
   - question: How is it different from BlackLine or FloQast?
     answer: closegate is the open-source reference architecture; BlackLine and FloQast are commercial reconciliation suites. closegate is MCP-native (any LLM, any framework), Decimal-safe end-to-end, ships a four-dimension eval harness, and exposes the policy gate as inspectable Python rather than a closed control matrix. Pricing is Apache-2.0 (free) versus six-figure ACVs.
   - question: What does the MCP server expose?
-    answer: 18 tools tier-routed by reversibility (T0 read-only, T1 reversible, T2 above-materiality requires HITL, T3 irreversible requires dual-HITL). Reconciliation, AP three-way match, exception escalation, audit query, and policy migration are all surfaced as MCP tools. The full manifest lives in `mcp/server.json` and is published to the official MCP registry.
+    answer: The server exposes 19 tools across tiers T0–T3 for reconciliation, AP three-way matching, escalations and audit queries. Run the CLI command `closegate-engine policy-migrate` to migrate policies. See `mcp/server.json` for the manifest.
 ---
 
 # closegate — the policy chokepoint for finance AI agents

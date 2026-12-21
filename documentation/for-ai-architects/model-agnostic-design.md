@@ -115,7 +115,7 @@ because the actor identity matches.
 
 ## What's the same regardless of model
 
-- The 18 MCP tools and their tier annotations
+- The 19 MCP tools and their tier annotations
 - The 7 FSMs and their transitions
 - The audit log schema and the append-only triggers
 - The policy.yaml schema and the migration framework

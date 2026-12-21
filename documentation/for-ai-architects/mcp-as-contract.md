@@ -44,9 +44,6 @@ The closegate MCP server exposes three primitives:
   the agent layer, not the policy layer.
 
 The contract is the [`server.json` manifest](https://github.com/esploro-group/closegate/blob/main/mcp/server.json).
-It's the same file the MCP Registry consumes; the same file Smithery
-consumes; the same file your IDE consumes when you install closegate. One
-manifest, three install paths.
 
 ## The tier annotations are part of the contract
 
@@ -85,13 +82,18 @@ These refusals happen *server-side*, in Python, before any database write.
 They're audit-logged with the verbatim policy rule + JSON-pointer source
 (see [reasoning replay](../concepts/reasoning-replay.md)).
 
-## Install paths your users will hit
+## Install paths
+
+To start the server from GitHub, set `CLOSEGATE_ACTOR_ID` for the caller and run
+
+```bash
+uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" closegate-engine mcp serve --transport stdio
+```
 
 | Client | Install |
 |---|---|
-| Claude Desktop | `claude_desktop_config.json` entry pointing at `uvx closegate-engine mcp serve` ([details](../about/mcp-registry-submission.md)) |
-| Cursor | `.cursor/mcp.json` entry; same uvx command |
-| Smithery CLI | `npx -y @smithery/cli install closegate-engine --client claude` |
+| Claude Desktop | Use the [GitHub configuration](https://github.com/esploro-group/closegate/blob/main/mcp/README.md) in `claude_desktop_config.json`. |
+| Cursor | Use the same command and arguments in `.cursor/mcp.json`. |
 | LangGraph | `langchain-mcp-adapters` ([template](https://github.com/esploro-group/closegate/tree/main/templates/langgraph-recon)) |
 | Mastra | `@mastra/mcp` ([template](https://github.com/esploro-group/closegate/tree/main/templates/mastra-recon)) |
 | Claude Agent SDK | Native MCP support; spawn the server, bind tools |

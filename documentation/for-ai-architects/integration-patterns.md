@@ -167,7 +167,7 @@ gives you full control over tool selection, retries, and transport.
 ## What stays the same regardless of pattern
 
 - **closegate's MCP server.** One process, one policy.yaml, one audit log.
-- **The 18 tools and their tier annotations.** The gate decides; the agent doesn't.
+- **The 19 tools and their tier annotations.** The gate decides; the agent doesn't.
 - **The actor identity convention.** `CLOSEGATE_ACTOR_ID` set at connection
   time; SoD enforced server-side. Re-use the same actor across patterns at
   your own risk (it elides SoD differences between agent instances).

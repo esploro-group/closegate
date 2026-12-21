@@ -40,14 +40,12 @@ calls only flow through the gate.
 
 ## Wiring it up
 
-### 1. Install closegate
+### 1. Check the MCP server
+
+Use `uvx` to inspect the tools from GitHub before configuring the client.
 
 ```bash
-# Locally
-uv pip install closegate-engine
-
-# Or one-line from Smithery for Claude Desktop:
-npx -y @smithery/cli install closegate-engine --client claude
+CLOSEGATE_ACTOR_ID=human:me uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" closegate-engine mcp inspect
 ```
 
 ### 2. Provision NetSuite
@@ -73,12 +71,15 @@ export CLOSEGATE_ACTOR_ID=llm:claude-netsuite-recon
 ### 4. Configure Claude Desktop / Cursor
 
 ```json
-// claude_desktop_config.json
 {
   "mcpServers": {
     "closegate": {
       "command": "uvx",
-      "args": ["closegate-engine", "mcp", "serve", "--transport", "stdio"],
+      "args": [
+        "--from",
+        "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine",
+        "closegate-engine", "mcp", "serve", "--transport", "stdio"
+      ],
       "env": {
         "CLOSEGATE_ACTOR_ID": "llm:claude-netsuite-recon",
         "CLOSEGATE_DB_PATH": "~/.closegate/recon.db",
