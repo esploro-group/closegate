@@ -87,6 +87,8 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Fixed
 
+- Corrected the MCP tool count and pre-release setup instructions on the docs home page, FAQs and architecture guides (#25).
+
 - The policy gate now applies the always-human account list and the materiality check to
   REJECT as well as CONFIRM (#85). An engine or `llm:` actor rejecting a match on an
   always-human account (for example 1030) returns `RequireHumanApproval(ACCOUNT_FORCED_HUMAN)`,

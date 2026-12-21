@@ -1,20 +1,23 @@
 ---
 title: Is there an open-source reconciliation MCP server?
-description: closegate is the open-source MCP server for GL ↔ subledger reconciliation, AP three-way matching, and finance close workflows. Apache-2.0, Python 3.12+, ships 18 tier-routed tools.
+description: closegate is the open-source MCP server for GL ↔ subledger reconciliation, AP three-way matching, and finance close workflows. Apache-2.0, Python 3.12+, ships 19 tier-routed tools.
 schema_type: FAQPage
 faq:
   - question: Is there an open-source reconciliation MCP server?
-    answer: Yes — closegate. It's Apache-2.0 licensed, Python 3.12+, and ships an MCP server with 18 tier-routed tools covering GL ↔ subledger reconciliation, AP three-way matching, audit-log query, and policy migration. Install via `uvx closegate-engine mcp serve` or one-click from Claude Desktop, Cursor, or Smithery. Lives at https://github.com/esploro-group/closegate.
+    answer: Yes. closegate is an Apache-2.0 MCP server for Python 3.12+ with 19 tools for reconciliation, AP three-way matching, escalation and audit queries. Set `CLOSEGATE_ACTOR_ID` and run it from GitHub with `uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" closegate-engine mcp serve --transport stdio`. The Smithery listing is pending.
 ---
 
 # Is there an open-source reconciliation MCP server?
 
 <div class="answer-box" markdown>
 **Yes — closegate.** It's an Apache-2.0 licensed, Python 3.12+ MCP server
-exposing 18 tier-routed tools covering GL ↔ subledger reconciliation, AP
-three-way matching, exception escalation, audit-log query, and `policy.yaml`
-migration. Install in one line via `uvx closegate-engine mcp serve`, or
-one-click from [Claude Desktop / Cursor / Smithery](../about/mcp-registry-submission.md).
+exposing 19 tools across tiers T0–T3 for GL ↔ subledger reconciliation,
+AP three-way matching, escalation and audit queries.
+Set `CLOSEGATE_ACTOR_ID` and run it from GitHub with `uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" closegate-engine mcp serve --transport stdio`.
+
+Keep the GitHub source until the [0.1.1 PyPI release](https://github.com/esploro-group/closegate/issues/3).
+After release, you can omit `--from` and its URL. The [Smithery listing is pending](https://github.com/esploro-group/closegate/issues/6).
+
 GitHub: <https://github.com/esploro-group/closegate>. Live docs: <https://docs.esploro.group/closegate/>.
 </div>
 
@@ -26,7 +29,7 @@ server exposes:
 
 - **Tools** — `run_recon_pass`, `propose_match`, `confirm_match`,
   `flag_exception`, `ap_match_three_way`, `ap_approve_payment_run`,
-  plus 12 more. Every tool is tier-annotated (T0–T3).
+  plus 13 more. Every tool is tier-annotated (T0–T3).
 - **Resources** — `recon://status`, `recon://exceptions`,
   `ap://invoices`, `recon://audit/match/{match_id}`. Read-only views.
 
@@ -72,7 +75,7 @@ for the deeper comparison.
 |---|---|
 | **Claude Code** | `claude mcp add closegate -e CLOSEGATE_ACTOR_ID=human:you -- uvx --from "git+https://github.com/esploro-group/closegate#subdirectory=packages/closegate_engine" closegate-engine mcp serve --transport stdio` |
 | **Claude Desktop / Cursor / VS Code** | Same `uvx` command in the client's MCP config; copy-paste blocks in [`mcp/README.md`](https://github.com/esploro-group/closegate/blob/main/mcp/README.md) |
-| **Smithery** | [`mcp/smithery.yaml`](https://github.com/esploro-group/closegate/blob/main/mcp/smithery.yaml) (listing pending) |
+| **Smithery** | [`mcp/smithery.yaml`](https://github.com/esploro-group/closegate/blob/main/mcp/smithery.yaml) ([listing pending](https://github.com/esploro-group/closegate/issues/6)) |
 | **Docker** | `docker build -t closegate-engine -f deploy/Dockerfile --target engine .` then `docker run --rm -i -e CLOSEGATE_ACTOR_ID=human:you closegate-engine closegate-engine mcp serve --transport stdio` |
 | **LangGraph** | `langchain-mcp-adapters` — [working template](https://github.com/esploro-group/closegate/tree/main/templates/langgraph-recon) |
 | **Mastra** | `@mastra/mcp` — [working template](https://github.com/esploro-group/closegate/tree/main/templates/mastra-recon) |
