@@ -203,6 +203,8 @@ Each example runs against the real MCP server and has a smoke test that needs no
 The framework's own approval prompt is a convenience. The control is on the server: even a call a
 human waved through in the client is still checked by the gate under the agent's identity.
 
+**Used by [shadowdesk](https://github.com/esploro-group/shadowdesk).** shadowdesk calls `closegate_policy.gate.evaluate` as a library on proposed orders: an order over the materiality threshold needs a person's sign-off, and the agent that proposed it cannot approve it.
+
 ## Architecture
 
 ```mermaid
