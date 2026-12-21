@@ -61,10 +61,10 @@ class ToolSpec:
     def annotations(self) -> ToolAnnotations:
         return ToolAnnotations(
             title=self.title,
-            readOnlyHint=self.read_only,
-            destructiveHint=False if self.read_only else self.destructive,
-            idempotentHint=True if self.read_only else self.idempotent,
-            openWorldHint=self.open_world,
+            read_only_hint=self.read_only,
+            destructive_hint=False if self.read_only else self.destructive,
+            idempotent_hint=True if self.read_only else self.idempotent,
+            open_world_hint=self.open_world,
         )
 
 
@@ -103,7 +103,7 @@ TOOLS: dict[str, ToolSpec] = {
 
 
 def tool_options(name: str) -> dict[str, Any]:
-    """Keyword arguments for ``FastMCP.tool()`` for the named tool.
+    """Keyword arguments for ``MCPServer.tool()`` for the named tool.
 
     Raises ``KeyError`` for a tool missing from the catalog, so a new tool
     cannot ship without a title, tier and annotations.

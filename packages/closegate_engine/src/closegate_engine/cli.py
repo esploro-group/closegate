@@ -1293,13 +1293,13 @@ def mcp_inspect() -> None:
         ann = t.annotations
         hints = []
         if ann is not None:
-            if ann.readOnlyHint:
+            if ann.read_only_hint:
                 hints.append("read-only")
-            if ann.destructiveHint:
+            if ann.destructive_hint:
                 hints.append("destructive")
-            if ann.idempotentHint and not ann.readOnlyHint:
+            if ann.idempotent_hint and not ann.read_only_hint:
                 hints.append("idempotent")
-            if ann.openWorldHint:
+            if ann.open_world_hint:
                 hints.append("open-world")
         tier = (t.meta or {}).get(TIER_META_KEY, "?")
         table.add_row(t.name, tier, ", ".join(hints), t.title or "")
@@ -1312,7 +1312,7 @@ def mcp_inspect() -> None:
         console.print(f"  - {r.uri}")
     console.print("\n[bold]Resource templates[/bold]")
     for t in templates:
-        console.print(f"  - {t.uriTemplate}")
+        console.print(f"  - {t.uri_template}")
 
 
 # ---------------------------------------------------------------------------

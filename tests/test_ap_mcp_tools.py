@@ -132,8 +132,8 @@ async def _call_json(app, tool_name: str, args: dict) -> dict:
     result = await app.call_tool(tool_name, args)
     if isinstance(result, CallToolResult):
         # Tool errors come back as isError results carrying {"error", "error_code"}.
-        assert result.structuredContent is not None
-        return result.structuredContent
+        assert result.structured_content is not None
+        return result.structured_content
     if isinstance(result, tuple) and len(result) == 2:
         _content, structured = result
         if isinstance(structured, dict):
@@ -156,7 +156,7 @@ async def test_ap_tools_do_not_expose_actor_id(ap_app):
     for t in tools:
         if not t.name.startswith("ap_"):
             continue
-        params = (t.inputSchema or {}).get("properties", {})
+        params = (t.input_schema or {}).get("properties", {})
         assert "actor_id" not in params, f"AP tool {t.name} exposes actor_id"
 
 

@@ -25,6 +25,7 @@ from closegate_engine.workflows.ap_three_way.repos import (
     POrepo,
     VendorMasterRepo,
 )
+from mcp.types import CallToolResult
 
 
 @pytest.fixture
@@ -76,6 +77,8 @@ def _seed_ap_baseline(settings: EngineSettings, *, with_invoice: bool = True) ->
 async def _ingest(app, payload: dict) -> dict:
     """Helper: ingest an invoice via the AP MCP tool, return the structured result."""
     result = await app.call_tool("ap_ingest_invoice", {"invoice_payload": payload})
+    if isinstance(result, CallToolResult) and isinstance(result.structured_content, dict):
+        return result.structured_content
     if isinstance(result, tuple) and len(result) == 2:
         _content, structured = result
         if isinstance(structured, dict):
@@ -137,7 +140,7 @@ async def test_ap_resources_registered(ap_app):
     assert "ap://invoices" in uris
 
     templates = await app.list_resource_templates()
-    template_uris = {t.uriTemplate for t in templates}
+    template_uris = {t.uri_template for t in templates}
     assert "ap://invoice/{invoice_id}" in template_uris
 
 

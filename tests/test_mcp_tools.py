@@ -37,8 +37,8 @@ async def _call_json(app, tool_name: str, args: dict) -> dict:
     result = await app.call_tool(tool_name, args)
     if isinstance(result, CallToolResult):
         # Tool errors come back as isError results carrying {"error", "error_code"}.
-        assert result.structuredContent is not None
-        return result.structuredContent
+        assert result.structured_content is not None
+        return result.structured_content
     if isinstance(result, tuple) and len(result) == 2:
         _content, structured = result
         if isinstance(structured, dict):
@@ -97,7 +97,7 @@ async def test_no_tool_accepts_actor_id_param(mcp_app):
     app, _service = mcp_app
     tools = await app.list_tools()
     for t in tools:
-        params = (t.inputSchema or {}).get("properties", {})
+        params = (t.input_schema or {}).get("properties", {})
         assert "actor_id" not in params, f"tool {t.name} exposes actor_id"
         assert "actor" not in params, f"tool {t.name} exposes actor"
 
@@ -109,7 +109,7 @@ async def test_resource_surface(mcp_app):
     assert {"recon://status", "recon://policy", "recon://exceptions", "recon://audit"} <= uris
 
     templates = await app.list_resource_templates()
-    template_uris = {t.uriTemplate for t in templates}
+    template_uris = {t.uri_template for t in templates}
     assert {
         "recon://exceptions/{offset}",
         "recon://matches/{state}",
@@ -130,7 +130,7 @@ async def test_tool_call_without_actor_raises(mcp_app):
 
     saved = os.environ.pop("CLOSEGATE_ACTOR_ID", None)
     try:
-        from mcp.server.fastmcp.exceptions import ToolError
+        from mcp.server.mcpserver.exceptions import ToolError
 
         with pytest.raises(ToolError, match="No actor identity"):
             await app.call_tool("run_recon_pass", {})

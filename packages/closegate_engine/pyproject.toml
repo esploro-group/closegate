@@ -44,7 +44,7 @@ dependencies = [
     "ulid-py>=1.1",
     # Tool annotations/titles/_meta, prompts with titles, icons and
     # CallToolResult returns (isError) are all used by the MCP surface.
-    "mcp>=1.25,<2",
+    "mcp>=2.3,<3",
     # M4.1 / M4.2 — Slack + Teams notifiers POST via httpx. Adopters who
     # don't wire these notifiers don't pay any runtime cost; httpx is a
     # peer dep of fastapi / starlette anyway in real deployments.

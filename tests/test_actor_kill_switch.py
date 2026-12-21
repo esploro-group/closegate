@@ -105,8 +105,8 @@ def _unmatched_pair(service: ReconciliationService) -> tuple[str, str]:
 async def _call_json(app, tool: str, args: dict) -> dict:
     result = await app.call_tool(tool, args)
     if isinstance(result, CallToolResult):
-        assert result.structuredContent is not None
-        return result.structuredContent
+        assert result.structured_content is not None
+        return result.structured_content
     if isinstance(result, tuple) and len(result) == 2:
         _content, structured = result
         if isinstance(structured, dict):

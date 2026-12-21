@@ -6,7 +6,7 @@ import pytest
 from closegate_engine.mcp_server.server import build_app
 from closegate_engine.store import db
 from closegate_policy.fx import FixedRateAdapter
-from mcp.server.fastmcp.exceptions import ResourceError
+from mcp.server.mcpserver.exceptions import ResourceError
 
 
 @pytest.fixture
@@ -36,9 +36,9 @@ async def test_mcp_exposure_converts_only_gl_entries(fx_app):
     service.fx = FixedRateAdapter.from_pair_strings({"JPY:USD": "0.0067"})
     status = await app.read_resource("recon://status")
     assert json.loads(status[0].content)["gl_total_exposure_usd"] == "17.20"
-    _, summary = await app.call_tool("generate_close_summary", {})
+    summary = (await app.call_tool("generate_close_summary", {})).structured_content
     assert summary["kpis"]["UNMATCHED"] == {"count": 4, "exposure_usd": "17.20"}
-    _, report = await app.call_tool("run_recon_pass", {})
+    report = (await app.call_tool("run_recon_pass", {})).structured_content
     assert "fx_errors" not in report
 
 
@@ -48,8 +48,8 @@ async def test_mcp_missing_rate_returns_no_partial_exposure(fx_app):
     with pytest.raises(ResourceError, match="JPY.*USD"):
         await app.read_resource("recon://status")
     result = await app.call_tool("generate_close_summary", {})
-    assert result.isError
-    error = result.structuredContent
+    assert result.is_error
+    error = result.structured_content
     assert error["error_code"] == "fx_rate_unavailable"
     assert "JPY" in error["error"] and "USD" in error["error"]
     assert "kpis" not in error
@@ -63,14 +63,14 @@ async def test_mcp_manual_proposal_missing_rate(fx_app, monkeypatch):
         "propose_match",
         {"gl_entry_id": "b", "sl_entry_ids": ["d"], "match_type": "exact_match"},
     )
-    assert result.isError
-    assert result.structuredContent["error_code"] == "fx_rate_unavailable"
+    assert result.is_error
+    assert result.structured_content["error_code"] == "fx_rate_unavailable"
 
 
 async def test_mcp_missing_rate_requires_review(fx_app):
     app, service = fx_app
     service.fx = FixedRateAdapter()
-    _, report = await app.call_tool("run_recon_pass", {})
+    report = (await app.call_tool("run_recon_pass", {})).structured_content
     assert "JPY" in report["fx_errors"]["b"]
     assert "human review" in report["summary"]
     assert report["matches_proposed"] == 0

@@ -85,7 +85,7 @@ async def call(actor_id: str, db_path: Path, tool: str, args: dict) -> dict:
     text = result.content[0].text
     try:
         return json.loads(text)
-    except json.JSONDecodeError:  # tool raised; FastMCP returns the message as text
+    except json.JSONDecodeError:  # tool raised; the SDK returns the message as text
         return {"error": text}
 
 

@@ -46,7 +46,9 @@ dependencies = [
     "anthropic>=0.40",
     "claude-agent-sdk>=0.1.4",
     "ulid-py>=1.1",
-    "mcp>=1.1",
+    "mcp>=2.3,<3",
+    # mcp>=2 takes an httpx2 client for streamable HTTP (mcp_client.py).
+    "httpx2>=2.5",
     # SSO (OIDC). authlib handles OIDC discovery, JWKS caching, ID token
     # validation, and the OAuth2 flow. itsdangerous signs the session cookie.
     "authlib>=1.3",

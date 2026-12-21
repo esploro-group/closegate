@@ -31,6 +31,6 @@ def tool_error(message: str, *, code: ErrorCode = "invalid_argument") -> CallToo
     payload: dict[str, Any] = {"error": message, "error_code": code}
     return CallToolResult(
         content=[TextContent(type="text", text=json.dumps(payload))],
-        structuredContent=payload,
-        isError=True,
+        structured_content=payload,
+        is_error=True,
     )

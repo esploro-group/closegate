@@ -82,16 +82,16 @@ async def test_annotations_follow_documented_rules(mcp_app):
         ann = tool.annotations
         tier = tool.meta[TIER_META_KEY]
         if tier in ("T2", "T3"):
-            assert ann.destructiveHint is True and ann.readOnlyHint is False, tool.name
-        if ann.readOnlyHint:
+            assert ann.destructive_hint is True and ann.read_only_hint is False, tool.name
+        if ann.read_only_hint:
             assert tier == "T0", tool.name
-            assert ann.destructiveHint is False
-        assert ann.openWorldHint is (tool.name == "ap_submit_payment_run"), tool.name
+            assert ann.destructive_hint is False
+        assert ann.open_world_hint is (tool.name == "ap_submit_payment_run"), tool.name
 
 
 async def test_read_only_tools_do_not_write_audit_events(mcp_app, seeded_db):
     auth.set_actor_id("human:auditor")
-    read_only = [t.name for t in await mcp_app.list_tools() if t.annotations.readOnlyHint]
+    read_only = [t.name for t in await mcp_app.list_tools() if t.annotations.read_only_hint]
     args = {
         "investigate_exception": {"entry_id": "GL-2025-04-0001"},
         "ap_propose_invoice_coding": {"invoice_id": "INV-NOPE"},
@@ -112,21 +112,21 @@ async def test_read_only_tools_do_not_write_audit_events(mcp_app, seeded_db):
 
 async def test_every_input_property_is_described(mcp_app):
     for tool in await mcp_app.list_tools():
-        for prop, schema in tool.inputSchema.get("properties", {}).items():
+        for prop, schema in tool.input_schema.get("properties", {}).items():
             assert schema.get("description"), f"{tool.name}.{prop} has no description"
 
 
 async def test_enumerated_parameters_advertise_their_values(mcp_app):
     tools = {t.name: t for t in await mcp_app.list_tools()}
-    mt = tools["propose_match"].inputSchema["properties"]["match_type"]
+    mt = tools["propose_match"].input_schema["properties"]["match_type"]
     assert mt["enum"] == ["exact_match", "fuzzy_match", "multi_to_one"]
-    res = tools["resolve_escalation"].inputSchema["properties"]["resolution"]
+    res = tools["resolve_escalation"].input_schema["properties"]["resolution"]
     assert set(res["enum"]) == {"RESOLVED_CONFIRM", "RESOLVED_REJECT", "WITHDRAWN"}
 
 
 async def test_no_tool_accepts_an_actor_identity(mcp_app):
     for tool in await mcp_app.list_tools():
-        assert "actor_id" not in tool.inputSchema.get("properties", {}), tool.name
+        assert "actor_id" not in tool.input_schema.get("properties", {}), tool.name
 
 
 # --- Errors --------------------------------------------------------------------
@@ -153,11 +153,11 @@ async def test_tool_errors_are_is_error_results(mcp_app, tool, args, code):
     auth.set_actor_id("human:alice")
     result = await mcp_app.call_tool(tool, args)
     assert isinstance(result, CallToolResult)
-    assert result.isError is True
-    assert result.structuredContent["error_code"] == code
-    assert result.structuredContent["error"]
+    assert result.is_error is True
+    assert result.structured_content["error_code"] == code
+    assert result.structured_content["error"]
     # Text content mirrors the structured payload for clients without structured output.
-    assert json.loads(result.content[0].text) == result.structuredContent
+    assert json.loads(result.content[0].text) == result.structured_content
 
 
 async def test_policy_refusal_is_a_normal_result_not_an_error(mcp_app):
@@ -172,8 +172,9 @@ async def test_policy_refusal_is_a_normal_result_not_an_error(mcp_app):
             "rationale": "same ref and amount",
         },
     )
-    assert not isinstance(out, CallToolResult)
-    _content, structured = out
+    assert isinstance(out, CallToolResult)
+    assert not out.is_error
+    structured = out.structured_content
     assert structured["requires_human_approval"] is True
 
 
@@ -181,7 +182,7 @@ async def test_policy_refusal_is_a_normal_result_not_an_error(mcp_app):
 
 
 async def test_server_reports_its_own_version_and_instructions(mcp_app):
-    assert mcp_app._mcp_server.version == __version__
+    assert mcp_app.version == __version__
     assert "requires_human_approval" in mcp_app.instructions
     assert TIER_META_KEY in mcp_app.instructions
 
@@ -211,11 +212,11 @@ async def test_prompts_are_listed_and_render(mcp_app):
 async def test_static_resources_are_json(mcp_app):
     auth.set_actor_id("human:auditor")
     for res in await mcp_app.list_resources():
-        assert res.mimeType == "application/json", res.uri
+        assert res.mime_type == "application/json", res.uri
         contents = list(await mcp_app.read_resource(str(res.uri)))
         json.loads(contents[0].content)
     for tmpl in await mcp_app.list_resource_templates():
-        assert tmpl.mimeType == "application/json", tmpl.uriTemplate
+        assert tmpl.mime_type == "application/json", tmpl.uri_template
     for item in [*await mcp_app.list_resources(), *await mcp_app.list_resource_templates()]:
         assert item.description and "\n        " not in item.description
 
@@ -354,15 +355,15 @@ async def test_stdio_server_launches_from_an_empty_directory(tmp_path):
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         init = await session.initialize()
-        assert init.serverInfo.name == "closegate-engine"
-        assert init.serverInfo.version == __version__
+        assert init.server_info.name == "closegate-engine"
+        assert init.server_info.version == __version__
         tools = await session.list_tools()
         assert len(tools.tools) == len(TOOLS)
         prompts = await session.list_prompts()
         assert len(prompts.prompts) == 4
         summary = await session.call_tool("generate_close_summary", {})
-        assert summary.isError is False
-        assert "Close-ready summary" in summary.structuredContent["narrative"]
+        assert summary.is_error is False
+        assert "Close-ready summary" in summary.structured_content["narrative"]
         missing = await session.call_tool("investigate_exception", {"entry_id": "nope"})
-        assert missing.isError is True
-        assert missing.structuredContent["error_code"] == "not_found"
+        assert missing.is_error is True
+        assert missing.structured_content["error_code"] == "not_found"

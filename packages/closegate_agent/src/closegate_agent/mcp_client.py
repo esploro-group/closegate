@@ -34,7 +34,8 @@ import os
 from contextlib import AsyncExitStack
 from typing import Any
 
-from mcp.client.streamable_http import streamablehttp_client
+import httpx2
+from mcp.client.streamable_http import streamable_http_client
 
 from mcp import ClientSession
 
@@ -106,8 +107,15 @@ async def _get_or_create(url: str, actor_id: str) -> _PooledSession:
         ps = _PooledSession(url, actor_id)
         stack = AsyncExitStack()
         try:
-            read, write, _close = await stack.enter_async_context(
-                streamablehttp_client(url, headers=engine_headers(actor_id))
+            # mcp>=2: headers and timeouts live on the httpx2 client (v1's
+            # streamablehttp_client defaults: 30 s, 300 s for the SSE read).
+            http_client = await stack.enter_async_context(
+                httpx2.AsyncClient(
+                    headers=engine_headers(actor_id), timeout=httpx2.Timeout(30, read=300)
+                )
+            )
+            read, write = await stack.enter_async_context(
+                streamable_http_client(url, http_client=http_client)
             )
             session = await stack.enter_async_context(ClientSession(read, write))
             await session.initialize()
@@ -189,7 +197,7 @@ async def list_tools(url: str, actor_id: str) -> list[dict[str, Any]]:
         {
             "name": t.name,
             "description": t.description or "",
-            "input_schema": t.inputSchema or {},
+            "input_schema": t.input_schema or {},
         }
         for t in result.tools
     ]
@@ -209,11 +217,11 @@ async def list_resources(url: str, actor_id: str) -> dict[str, Any]:
         ],
         "templates": [
             {
-                "uri_template": x.uriTemplate,
+                "uri_template": x.uri_template,
                 "name": x.name or "",
                 "description": x.description or "",
             }
-            for x in t.resourceTemplates
+            for x in t.resource_templates
         ],
     }
 
@@ -225,7 +233,7 @@ async def call_tool(url: str, tool_name: str, args: dict, actor_id: str) -> dict
         return await session.call_tool(tool_name, args)
 
     result = await _with_session(url, actor_id, _do)
-    sc = getattr(result, "structuredContent", None)
+    sc = getattr(result, "structured_content", None)
     if isinstance(sc, dict):
         return sc
     if result.content:

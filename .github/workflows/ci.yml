@@ -101,5 +101,7 @@ jobs:
               uvx --from "$GITHUB_WORKSPACE"/dist/closegate_engine-*.whl \
                   --with "$GITHUB_WORKSPACE"/dist/closegate_policy-*.whl \
                   closegate-engine mcp serve --transport stdio > out.jsonl
-          grep -q '"serverInfo":{"name":"closegate-engine"' out.jsonl
-          grep -q '"name":"ap_submit_payment_run"' out.jsonl
+          # Parse the replies rather than grep them: mcp>=2 orders the keys
+          # of the initialize result differently from 1.x.
+          jq -s -e 'map(select(.id == 1))[0].result.serverInfo.name == "closegate-engine"' out.jsonl
+          jq -s -e 'map(select(.id == 2))[0].result.tools | any(.name == "ap_submit_payment_run")' out.jsonl

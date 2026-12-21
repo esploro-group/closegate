@@ -40,7 +40,7 @@ from starlette.routing import Route
 
 from closegate_engine.config import EngineSettings, load_settings
 from closegate_engine.mcp_server import auth
-from closegate_engine.mcp_server.server import build_app
+from closegate_engine.mcp_server.server import build_app, transport_security
 
 log = logging.getLogger(__name__)
 
@@ -51,8 +51,9 @@ _PUBLIC_PATHS = {"/healthz"}
 class ActorIdMiddleware(BaseHTTPMiddleware):
     """Copies the X-Actor-Id header into the auth ContextVar for the request scope.
 
-    The ContextVar isolates concurrent requests; FastMCP's async handlers
-    inherit the contextvars set by the surrounding ASGI scope.
+    The ContextVar isolates concurrent requests; the SDK's handlers (async
+    ones, and sync ones on the worker thread mcp>=2 runs them on) inherit the
+    contextvars set by the surrounding ASGI scope.
     """
 
     async def dispatch(self, request: Request, call_next):
@@ -90,7 +91,7 @@ class BearerTokenMiddleware(BaseHTTPMiddleware):
 async def _healthz(_request: Request) -> JSONResponse:
     """Liveness probe for container orchestration (compose/k8s healthchecks).
 
-    The FastMCP streamable-http app exposes only the /mcp endpoint, so without
+    The MCPServer streamable-http app exposes only the /mcp endpoint, so without
     this route the deploy healthcheck (`curl /healthz`) 404s and the engine is
     marked unhealthy, blocking dependent services.
     """
@@ -211,7 +212,7 @@ def build_http_app(settings: EngineSettings | None = None) -> Starlette:
     """
     settings = settings or load_settings()
     app, _service = build_app(settings=settings)
-    asgi = app.streamable_http_app()
+    asgi = app.streamable_http_app(transport_security=transport_security(settings))
     middleware = [Middleware(ActorIdMiddleware)]
     if settings.mcp_auth_token is not None and settings.mcp_auth_token.get_secret_value():
         # Outermost, so unauthenticated requests never reach the MCP app.

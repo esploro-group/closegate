@@ -13,9 +13,9 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
-app = FastMCP("ledger")
+app = MCPServer("ledger")
 _ACCOUNTS = {
     "1010": "Operating Cash",
     "1030": "Customer Funds (Settlement)",
