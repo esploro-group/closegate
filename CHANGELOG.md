@@ -6,6 +6,8 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- `closegate-engine audit tail --since/--until` prints audit events in a UTC time
+  window (#23).
 - **Operator kill switch** (#81). `closegate-engine actor suspend <id> --by human:... --reason ...`
   suspends an actor; the engine then refuses every state change it attempts (recon, escalation,
   AP tools and `POST /gate/tool-call`), in the same transaction as the gate, with reason
