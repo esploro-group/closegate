@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from zoneinfo import ZoneInfoNotFoundError
 
 import pytest
@@ -55,6 +55,37 @@ def test_target2_easter_2026_closed():
     a = Target2Adapter()
     assert not a.is_business_day(date(2026, 4, 3))  # Good Friday
     assert not a.is_business_day(date(2026, 4, 6))  # Easter Monday
+
+
+@pytest.mark.parametrize(
+    ("good_friday", "easter_monday"),
+    [
+        (date(2020, 4, 10), date(2020, 4, 13)),
+        (date(2021, 4, 2), date(2021, 4, 5)),
+        (date(2022, 4, 15), date(2022, 4, 18)),
+        (date(2023, 4, 7), date(2023, 4, 10)),
+        (date(2024, 3, 29), date(2024, 4, 1)),
+        (date(2025, 4, 18), date(2025, 4, 21)),
+        (date(2026, 4, 3), date(2026, 4, 6)),
+        (date(2027, 3, 26), date(2027, 3, 29)),
+        (date(2028, 4, 14), date(2028, 4, 17)),
+        (date(2029, 3, 30), date(2029, 4, 2)),
+        (date(2030, 4, 19), date(2030, 4, 22)),
+    ],
+)
+def test_target2_easter_2020_to_2030(good_friday, easter_monday):
+    # ECB TARGET operating schedule:
+    # https://www.ecb.europa.eu/paym/target/shared/pdf/TARGET_System_operating_schedule.en.pdf
+    a = Target2Adapter()
+    assert not a.is_business_day(good_friday)
+    assert not a.is_business_day(easter_monday)
+    assert a.is_business_day(good_friday - timedelta(days=1))
+    assert a.is_business_day(easter_monday + timedelta(days=1))
+
+
+def test_business_days_between_skips_easter_2027():
+    # 26 Mar Good Friday, 27-28 weekend, 29 Mar Easter Monday; 30 and 31 Mar are open.
+    assert business_days_between(date(2027, 3, 25), date(2027, 3, 31), Calendar.EU_TARGET2) == 2
 
 
 # --- next/previous business day -----------------------------------------------
