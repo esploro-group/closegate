@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 import typer
@@ -1152,22 +1153,53 @@ def audit_verify() -> None:
         cx.close()
 
 
+def _audit_bound(value: str | None, option: str) -> str | None:
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise typer.BadParameter(
+            f"{option} must be an ISO 8601 date or timestamp, "
+            "for example 2025-04-01 or 2025-04-01T12:00:00Z"
+        ) from None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+    return parsed.isoformat(sep=" ")
+
+
 @audit_app.command("tail")
-def audit_tail(n: int = typer.Option(50, "-n", help="Number of events to show.")) -> None:
-    """Print the last N audit events."""
+def audit_tail(
+    n: int = typer.Option(50, "-n", help="Number of events to show."),
+    since: str | None = typer.Option(None, help="Window start (ISO 8601, inclusive, UTC)."),
+    until: str | None = typer.Option(None, help="Window end (ISO 8601, exclusive, UTC)."),
+) -> None:
+    """Print audit events, optionally limited to a UTC time window."""
     settings = load_settings()
     _require_seeded(settings.db_path)
+    since_bound = _audit_bound(since, "--since")
+    until_bound = _audit_bound(until, "--until")
+    clauses = []
+    params: list[str | int] = []
+    if since_bound is not None:
+        clauses.append("ts >= ?")
+        params.append(since_bound)
+    if until_bound is not None:
+        clauses.append("ts < ?")
+        params.append(until_bound)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    order = "ASC" if clauses else "DESC"
     cx = dbmod.connect(settings.db_path)
     rows = cx.execute(
-        "SELECT id, ts, actor_id, event_type, match_id, rationale FROM audit_events "
-        "ORDER BY id DESC LIMIT ?",
-        (n,),
+        "SELECT id, ts, actor_id, event_type, match_id, rationale FROM audit_events"
+        f"{where} ORDER BY id {order} LIMIT ?",
+        (*params, n),
     ).fetchall()
     cx.close()
     table = Table()
     for col in ("id", "ts", "actor", "event", "match", "rationale"):
         table.add_column(col)
-    for r in reversed(rows):
+    for r in rows if clauses else reversed(rows):
         table.add_row(
             str(r["id"]),
             r["ts"],
