@@ -1128,26 +1128,32 @@ def audit_verify() -> None:
         raise typer.Exit(code=1)
     cx = dbmod.connect(settings.db_path)
     try:
-        cx.execute(
-            "INSERT INTO audit_events(actor_id, event_type) VALUES (?, ?)",
-            ("engine:v1", "AUDIT_VERIFY_PROBE"),
-        )
-        audit_id = cx.execute("SELECT last_insert_rowid()").fetchone()[0]
-        ok = True
+        # The append-only triggers still fire inside this transaction; ROLLBACK removes the probe
+        # whether verification passes or reports a missing trigger.
+        cx.execute("BEGIN IMMEDIATE")
         try:
-            cx.execute("UPDATE audit_events SET rationale='x' WHERE id=?", (audit_id,))
-            console.print("[red]✗[/red] UPDATE on audit_events succeeded (trigger missing)")
-            ok = False
-        except sqlite3.IntegrityError as exc:
-            console.print(f"[green]✓[/green] UPDATE blocked: {exc}")
-        try:
-            cx.execute("DELETE FROM audit_events WHERE id=?", (audit_id,))
-            console.print("[red]✗[/red] DELETE on audit_events succeeded (trigger missing)")
-            ok = False
-        except sqlite3.IntegrityError as exc:
-            console.print(f"[green]✓[/green] DELETE blocked: {exc}")
-        if not ok:
-            raise typer.Exit(code=1)
+            cx.execute(
+                "INSERT INTO audit_events(actor_id, event_type) VALUES (?, ?)",
+                ("engine:v1", "AUDIT_VERIFY_PROBE"),
+            )
+            audit_id = cx.execute("SELECT last_insert_rowid()").fetchone()[0]
+            ok = True
+            try:
+                cx.execute("UPDATE audit_events SET rationale='x' WHERE id=?", (audit_id,))
+                console.print("[red]✗[/red] UPDATE on audit_events succeeded (trigger missing)")
+                ok = False
+            except sqlite3.IntegrityError as exc:
+                console.print(f"[green]✓[/green] UPDATE blocked: {exc}")
+            try:
+                cx.execute("DELETE FROM audit_events WHERE id=?", (audit_id,))
+                console.print("[red]✗[/red] DELETE on audit_events succeeded (trigger missing)")
+                ok = False
+            except sqlite3.IntegrityError as exc:
+                console.print(f"[green]✓[/green] DELETE blocked: {exc}")
+            if not ok:
+                raise typer.Exit(code=1)
+        finally:
+            cx.execute("ROLLBACK")
     finally:
         cx.close()
 
