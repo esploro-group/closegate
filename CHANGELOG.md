@@ -6,6 +6,8 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- `closegate-engine audit tail --since/--until` prints audit events in a UTC time
+  window (#23).
 - **Operator kill switch** (#81). `closegate-engine actor suspend <id> --by human:... --reason ...`
   suspends an actor; the engine then refuses every state change it attempts (recon, escalation,
   AP tools and `POST /gate/tool-call`), in the same transaction as the gate, with reason
@@ -100,6 +102,8 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Fixed
 
+- `closegate-engine audit verify` rolls back its probe row, so running it no longer leaves a
+  fake `AUDIT_VERIFY_PROBE` event in the audit trail (#9).
 - **`Money.from_minor()` and `Money.to_minor()` no longer lose digits past 28 significant digits.**
   Both ran under the default decimal context, so a minor-unit amount longer than that was rounded
   silently: `from_minor()` dropped low digits, `to_minor()` returned a different integer, and a
