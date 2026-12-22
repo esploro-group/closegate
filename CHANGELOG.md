@@ -98,6 +98,8 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Fixed
 
+- `closegate-engine audit verify` rolls back its probe row, so running it no longer leaves a
+  fake `AUDIT_VERIFY_PROBE` event in the audit trail (#9).
 - **`Money.from_minor()` and `Money.to_minor()` no longer lose digits past 28 significant digits.**
   Both ran under the default decimal context, so a minor-unit amount longer than that was rounded
   silently: `from_minor()` dropped low digits, `to_minor()` returned a different integer, and a
