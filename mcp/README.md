@@ -156,5 +156,5 @@ Publishing checklist:
       `io.modelcontextprotocol.server.name` label (set in `deploy/Dockerfile`).
 - [ ] `mcp-publisher login github` as a member of `esploro-group`, then
       `mcp-publisher publish mcp/server.json`. See the
-      [publishing playbook](../documentation/about/pypi-publishing.md#moving-from-neul-labs-to-esploro-group).
+      [publishing guide](../documentation/about/pypi-publishing.md#moving-from-neul-labs-to-esploro-group).
 - [ ] `pytest tests/test_mcp_registry_manifest.py`: tool list and tiers match the runtime.
