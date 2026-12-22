@@ -59,8 +59,8 @@ def test_manifest_is_valid_json(manifest):
 def test_manifest_uses_current_registry_schema(manifest):
     """Fields the official registry (schema 2025-12-11) requires or limits."""
     assert manifest["$schema"].endswith("/2025-12-11/server.schema.json")
-    # Published identifier: never rename (see documentation/about/pypi-publishing.md).
-    assert manifest["name"] == "io.github.neul-labs/closegate-engine"
+    # Registry identity follows the repository owner (see documentation/about/pypi-publishing.md).
+    assert manifest["name"] == "io.github.esploro-group/closegate-engine"
     assert len(manifest["description"]) <= 100
     for pkg in manifest["packages"]:
         assert {"registryType", "identifier", "transport"} <= pkg.keys()

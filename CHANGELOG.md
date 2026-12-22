@@ -59,6 +59,10 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Changed
 
+- **MCP registry name** is now `io.github.esploro-group/closegate-engine` (was
+  `io.github.neul-labs/closegate-engine`), matching the repository's current owner. The
+  manifest, PyPI README marker and container label are pinned to the same value by
+  `tests/test_mcp_registry_manifest.py`.
 - **MCP Python SDK 2.x.** `closegate-engine` and `closegate-agent` now require `mcp>=2.3,<3`
   (1.x is no longer supported; the APIs differ too much to support both). The server is an
   `MCPServer` (formerly `FastMCP`), so 2.x clients connect without the `server/discover`

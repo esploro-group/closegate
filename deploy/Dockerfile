@@ -94,7 +94,7 @@ FROM base AS engine
 
 # Lets the official MCP registry verify that this image belongs to the
 # server entry in mcp/server.json.
-LABEL io.modelcontextprotocol.server.name="io.github.neul-labs/closegate-engine"
+LABEL io.modelcontextprotocol.server.name="io.github.esploro-group/closegate-engine"
 
 ENV SERVICE=engine \
     CLOSEGATE_DB_PATH=/data/recon.db \

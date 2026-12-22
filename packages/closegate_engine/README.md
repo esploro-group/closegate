@@ -1,6 +1,6 @@
 # closegate-engine — open-source MCP server for finance close, reconciliation, and AP 3-way match
 
-<!-- mcp-name: io.github.neul-labs/closegate-engine -->
+<!-- mcp-name: io.github.esploro-group/closegate-engine -->
 
 [![PyPI](https://img.shields.io/pypi/v/closegate-engine.svg)](https://pypi.org/project/closegate-engine/)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://pypi.org/project/closegate-engine/)

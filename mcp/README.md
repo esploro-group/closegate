@@ -144,7 +144,7 @@ list with tiers and annotations, the prompts, the resources and the error contra
 
 | File | Target | Status |
 |---|---|---|
-| [`server.json`](server.json) | [Official MCP registry](https://registry.modelcontextprotocol.io) (schema `2025-12-11`) | Not published. Name `io.github.neul-labs/closegate-engine`. |
+| [`server.json`](server.json) | [Official MCP registry](https://registry.modelcontextprotocol.io) (schema `2025-12-11`) | Not published. Name `io.github.esploro-group/closegate-engine`. |
 | [`smithery.yaml`](smithery.yaml) | [Smithery](https://smithery.ai) | Not listed. |
 
 Publishing checklist:
@@ -154,7 +154,7 @@ Publishing checklist:
       (`packages/closegate_engine/README.md`).
 - [ ] `ghcr.io/esploro-group/closegate-engine:<version>` is public. The registry checks the
       `io.modelcontextprotocol.server.name` label (set in `deploy/Dockerfile`).
-- [ ] `mcp-publisher login github` as a member of the org in the server name, then
-      `mcp-publisher publish mcp/server.json`. See
-      [moving from neul-labs](../documentation/about/pypi-publishing.md#moving-from-neul-labs-to-esploro-group).
+- [ ] `mcp-publisher login github` as a member of `esploro-group`, then
+      `mcp-publisher publish mcp/server.json`. See the
+      [publishing playbook](../documentation/about/pypi-publishing.md#moving-from-neul-labs-to-esploro-group).
 - [ ] `pytest tests/test_mcp_registry_manifest.py`: tool list and tiers match the runtime.

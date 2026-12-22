@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.neul-labs/closegate-engine",
+  "name": "io.github.esploro-group/closegate-engine",
   "title": "closegate",
   "description": "Policy gate for finance AI agents: SoD, materiality, HITL approvals and an append-only audit log.",
   "version": "0.1.0",

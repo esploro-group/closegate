@@ -41,14 +41,13 @@ closegate moved from `github.com/neul-labs/closegate` to
   No image was ever pushed under `ghcr.io/neul-labs/`, so nothing needs transferring;
   after the first tagged release, set each of the four packages to Public and link
   it to this repository (Package settings).
-- **MCP registry.** The server name stays `io.github.neul-labs/closegate-engine`
-  (it has not been published yet). Publishing under an `io.github.neul-labs/`
-  name requires `mcp-publisher login github` as a member of the `neul-labs`
-  organisation. To publish from the new home instead, rename it to
-  `io.github.esploro-group/closegate-engine` in `mcp/server.json`, the
-  `mcp-name:` marker in `packages/closegate_engine/README.md` and the
-  `io.modelcontextprotocol.server.name` label in `deploy/Dockerfile` together,
-  before the first publish.
+- **MCP registry.** The server name is `io.github.esploro-group/closegate-engine`
+  (it has not been published yet). Keep the name identical in `mcp/server.json`,
+  the `mcp-name:` marker in `packages/closegate_engine/README.md` and the
+  `io.modelcontextprotocol.server.name` label in `deploy/Dockerfile`;
+  `tests/test_mcp_registry_manifest.py` checks that they match. Publish with
+  `mcp-publisher login github` as a member of `esploro-group`, then
+  `mcp-publisher publish mcp/server.json`.
 
 ## One-time setup (run before the first tag push)
 
