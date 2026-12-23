@@ -183,10 +183,10 @@ def init(
     ):
         if not templated.exists():
             continue
-        text = templated.read_text()
+        text = templated.read_text(encoding="utf-8")
         for placeholder, value in substitutions.items():
             text = text.replace(placeholder, value)
-        templated.write_text(text)
+        templated.write_text(text, encoding="utf-8")
 
     (target / "data").mkdir(exist_ok=True)
     (target / "data" / ".gitkeep").write_text(

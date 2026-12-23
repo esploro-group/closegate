@@ -10,6 +10,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import yaml
 from closegate_engine.cli import app
 from typer.testing import CliRunner
 
@@ -72,6 +73,29 @@ def test_init_substitutes_placeholders_in_readme(tmp_path: Path) -> None:
     assert "${COMPANY_NAME}" not in readme
     assert "${PROJECT_NAME}" not in readme
     assert "${INIT_DATE}" not in readme
+
+
+@pytest.mark.parametrize("company", ["Acme Corp", "Café 東京"])
+def test_init_templates_are_utf8_with_a_non_utf8_locale(tmp_path: Path, monkeypatch, company):
+    """The generated policy must be loadable even when text I/O defaults to CP1252."""
+    original_open = Path.open
+
+    def locale_open(path, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
+        if "b" not in mode and encoding in (None, "locale"):
+            encoding = "cp1252"
+        return original_open(path, mode, buffering, encoding, errors, newline)
+
+    monkeypatch.setattr(Path, "open", locale_open)
+    target = tmp_path / "myproject"
+    result = runner.invoke(app, ["init", str(target), "--company", company])
+    assert result.exit_code == 0, result.exception
+
+    policy_text = (target / "policy" / "policy.yaml").read_text(encoding="utf-8")
+    readme = (target / "README.md").read_text(encoding="utf-8")
+    assert company in yaml.safe_load(policy_text)["description"]
+    assert company in readme
+    assert policy_text.startswith(f"# policy.yaml — {company}")
+    assert "${" not in policy_text
 
 
 def test_init_refuses_to_overwrite_without_force(tmp_path: Path) -> None:

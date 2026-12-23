@@ -111,6 +111,9 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Fixed
 
+- `closegate-engine init` reads and writes its policy and README templates as UTF-8,
+  so generated YAML remains loadable and non-ASCII company names work on non-UTF-8 systems.
+
 - `closegate-engine audit verify` rolls back its probe row, so running it no longer leaves a
   fake `AUDIT_VERIFY_PROBE` event in the audit trail (#9).
 - **`Money.from_minor()` and `Money.to_minor()` no longer lose digits past 28 significant digits.**
