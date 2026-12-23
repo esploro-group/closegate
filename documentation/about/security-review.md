@@ -134,10 +134,11 @@ adopters reading our `SECURITY.md` v1.0+ can rely on these.
 The audit log is closegate's most security-sensitive table. v1.0
 guarantees:
 
-1. **Append-only at the SQL level.** SQLite triggers `audit_events_no_update`
-   and `audit_events_no_delete` raise on any mutation attempt.
-2. **Hash-chained per row.** Every row carries `prev_hash` +
-   `this_hash`; chain breaks are detectable.
+1. **Append-only at the SQL level.** SQLite triggers `audit_no_update`
+   and `audit_no_delete` raise on any mutation attempt.
+2. **Hash-chained new rows.** Rows written through the engine carry
+   `prev_hash` + `row_hash`. Rows predating the chain remain unchained
+   and are reported separately; see [Audit trail](../concepts/audit-trail.md#hash-chain).
 3. **Actively verified.** `closegate-engine audit verify` exits
    non-zero if either trigger is missing or the chain doesn't
    validate. Designed to run as a cron + as a CI gate.

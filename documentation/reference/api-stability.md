@@ -54,7 +54,7 @@ For surfaces marked **Internal**:
 | `closegate_policy.calendar.{Calendar,for_calendar,register_calendar,next/previous_business_day,business_days_between}` | **Stable** | New calendars added (minor); contract frozen. M5b added JP_TSE / IN_NSE / IN_BSE / IN_RBI. |
 | `closegate_policy.entity_overlap.{EntityCloseConfig,detect_overlap_windows,overlap_analysis_to_dict}` | **Stable** | M2.4 |
 | `closegate_policy.anomalies.{AnomalySignal,AnomalySeverity,DetectorContext,EntrySnapshot,detect_all,register_detector}` | **Stable** | M2.5 |
-| `closegate_policy.audit.{AuditEvent,append}` | **Stable** | Hash-chained audit primitive. |
+| `closegate_policy.audit.{AuditEvent,emit,subscribe}` | **Stable** | Audit-event subscriber registry; persistence lives in `closegate_engine.store.repos.AuditRepo`. |
 | `closegate_policy.identity.{Actor,ActorKind}` | **Stable** | Identity primitives. |
 | `closegate_policy.clock.{gate_now_utc,fake_now}` | **Stable** | Single time source. |
 | `closegate_policy.tiers.{Tier,register_tool}` | **Stable** | T0/T1/T2/T3 model. |

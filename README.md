@@ -128,7 +128,7 @@ deploys are in [deploy/README.md](deploy/README.md).
 | **Append-only audit log** | `audit_events` rejects `UPDATE` and `DELETE` at the database level (SQLite triggers). Each row also carries a SHA-256 hash chain; `closegate-engine audit verify` checks the triggers are in place and names the first edited, removed or reordered row. The chain does not detect rows cut from the end ([how it works](documentation/concepts/audit-trail.md#hash-chain)). |
 | **Human-in-the-loop workspace** | A Vue app with the approval queue, escalations, anomaly signals, an AP three-way match view and an audit log browser. |
 | **Money and calendars done carefully** | `Decimal` end to end, banker's rounding at boundaries, ISO 4217 precision, per-entity time zones and business-day calendars. |
-| **Policy as YAML** | Starter `policy.yaml` files for the US, UK, EU, Japan, India, Australia and Canada, plus SaaS, fintech and holdco templates. The engine does not load `policy.yaml` yet; the gate reads its threshold and sensitive accounts from `matching_spec.json` ([#20](https://github.com/esploro-group/closegate/issues/20)). |
+| **Policy as YAML** | Starter `policy.yaml` files for the US, UK, EU, Japan, India, Australia and Canada, plus SaaS, fintech and holdco templates. The engine loads optional `policy/policy.yaml` (or `CLOSEGATE_POLICY_PATH`) and applies its materiality threshold, strategy settings and sensitive-account rules alongside `matching_spec.json` and the chart of accounts ([configuration](packages/closegate_engine/src/closegate_engine/config.py)). |
 
 <table>
 <tr>

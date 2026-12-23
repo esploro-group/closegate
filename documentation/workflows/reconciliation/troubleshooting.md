@@ -99,7 +99,8 @@ if the schema bumped.
 ## Audit verify fails
 
 **Symptom.** `closegate-engine audit verify` exits non-zero with
-`UPDATE allowed on audit_events — append-only invariant broken`.
+`audit_no_update trigger missing: UPDATE on audit_events is not blocked`
+or a corresponding `audit_no_delete` error.
 
 **Why.** Someone removed or modified the SQLite trigger that enforces
 append-only on `audit_events`. This is a **stop-the-line** failure —
@@ -109,12 +110,10 @@ do not run another close until investigated.
 
 1. Take a forensic backup of `data/recon.db` (timestamped, read-only).
 2. Inspect the schema: `sqlite3 data/recon.db ".schema audit_events"`.
-3. The triggers `audit_events_no_update` and `audit_events_no_delete`
-   should be present. If not, restore the schema by running the
-   bundled migration:
-   ```sh
-   closegate-engine audit repair-triggers   # admin command
-   ```
+3. The triggers `audit_no_update` and `audit_no_delete` should match
+   the definitions in `packages/closegate_engine/src/closegate_engine/store/schema.sql`
+   for your installed release. Restore them through your reviewed database
+   change process. There is no `audit repair-triggers` CLI command.
 4. Run `closegate-engine audit verify` again. Must exit 0.
 5. **Notify your audit team.** The fact of the trigger being missing
    is itself reportable, even if no audit row was actually mutated.
