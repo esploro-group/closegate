@@ -22,7 +22,7 @@ The engine owns the book of record (`data/recon.db`) and the MCP server.
 | `policy-migrate` | Walk a `policy.yaml` from its schema version to the latest. |
 | `recon` | Run a recon pass. Persists proposals and auto-confirms where the policy allows. |
 | `state` | Print KPIs: entry-state and match-state counts. |
-| `audit verify` | Assert that the `audit_events` triggers reject `UPDATE` and `DELETE`. |
+| `audit verify` | Read-only check: the `audit_events` append-only triggers are in place and the hash chain is unbroken. Names the first broken row and exits non-zero; prints the head hash. See [Audit trail](../concepts/audit-trail.md#hash-chain). |
 | `audit tail [-n N] [--since ISO] [--until ISO]` | Print audit events, optionally in a UTC window (`--since` inclusive, `--until` exclusive; date-only values mean midnight UTC). With a date filter rows are oldest-first and `-n` caps the result. |
 | `mcp serve --transport stdio` | Run the MCP server over stdio (for desktop and IDE clients). |
 | `mcp serve --transport http` | Run the MCP server over streamable HTTP at `http://127.0.0.1:8001/mcp`. |

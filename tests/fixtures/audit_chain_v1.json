@@ -1,0 +1,43 @@
+{
+  "format": "closegate.audit_events.v1",
+  "genesis_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "note": "Pinned canonical form for audit_events row hashes (#111). Each case gives the stored column values, the prev_hash, the exact canonical bytes (UTF-8, shown as text and as hex) and the expected row_hash. Do not regenerate this file to make a test pass: a change here breaks every independent verifier.",
+  "cases": [
+    {
+      "row": {
+        "ts": "2026-04-30 17:05:12",
+        "actor_id": "llm:recon-agent",
+        "session_id": null,
+        "event_type": "POLICY_VIOLATION",
+        "match_id": "MATCH-2026-04-0042",
+        "entry_id": null,
+        "before_state": "PROPOSED_MATCH",
+        "after_state": "PROPOSED_MATCH",
+        "rationale": "Confirm \"exact\" match\nfor café supplier €1,250.00 \\ tab\there",
+        "payload_json": "{\"reason\": \"SOD_SAME_ACTOR\", \"amount_usd\": \"1250.00\", \"auto\": false, \"n\": 3}"
+      },
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "canonical_utf8": "{\"actor_id\":\"llm:recon-agent\",\"after_state\":\"PROPOSED_MATCH\",\"before_state\":\"PROPOSED_MATCH\",\"entry_id\":null,\"event_type\":\"POLICY_VIOLATION\",\"format\":\"closegate.audit_events.v1\",\"match_id\":\"MATCH-2026-04-0042\",\"payload_json\":\"{\\\"reason\\\": \\\"SOD_SAME_ACTOR\\\", \\\"amount_usd\\\": \\\"1250.00\\\", \\\"auto\\\": false, \\\"n\\\": 3}\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"rationale\":\"Confirm \\\"exact\\\" match\\nfor café supplier €1,250.00 \\\\ tab\\there\",\"session_id\":null,\"ts\":\"2026-04-30 17:05:12\"}",
+      "canonical_hex": "7b226163746f725f6964223a226c6c6d3a7265636f6e2d6167656e74222c2261667465725f7374617465223a2250524f504f5345445f4d41544348222c226265666f72655f7374617465223a2250524f504f5345445f4d41544348222c22656e7472795f6964223a6e756c6c2c226576656e745f74797065223a22504f4c4943595f56494f4c4154494f4e222c22666f726d6174223a22636c6f7365676174652e61756469745f6576656e74732e7631222c226d617463685f6964223a224d415443482d323032362d30342d30303432222c227061796c6f61645f6a736f6e223a227b5c22726561736f6e5c223a205c22534f445f53414d455f4143544f525c222c205c22616d6f756e745f7573645c223a205c22313235302e30305c222c205c226175746f5c223a2066616c73652c205c226e5c223a20337d222c22707265765f68617368223a2230303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030222c22726174696f6e616c65223a22436f6e6669726d205c2265786163745c22206d617463685c6e666f7220636166c3a920737570706c69657220e282ac312c3235302e3030205c5c207461625c7468657265222c2273657373696f6e5f6964223a6e756c6c2c227473223a22323032362d30342d33302031373a30353a3132227d",
+      "row_hash": "d35bc448c027d7476963d7f6a5063dbf4a5a0e38b0e78b2619ceb11c2293b1ba"
+    },
+    {
+      "row": {
+        "ts": "2026-04-30 17:06:01",
+        "actor_id": "human:alice",
+        "session_id": "sess-01",
+        "event_type": "MATCH_CONFIRMED",
+        "match_id": "MATCH-2026-04-0042",
+        "entry_id": "GL-0001",
+        "before_state": "PROPOSED_MATCH",
+        "after_state": "CONFIRMED",
+        "rationale": "",
+        "payload_json": null
+      },
+      "prev_hash": "d35bc448c027d7476963d7f6a5063dbf4a5a0e38b0e78b2619ceb11c2293b1ba",
+      "canonical_utf8": "{\"actor_id\":\"human:alice\",\"after_state\":\"CONFIRMED\",\"before_state\":\"PROPOSED_MATCH\",\"entry_id\":\"GL-0001\",\"event_type\":\"MATCH_CONFIRMED\",\"format\":\"closegate.audit_events.v1\",\"match_id\":\"MATCH-2026-04-0042\",\"payload_json\":null,\"prev_hash\":\"d35bc448c027d7476963d7f6a5063dbf4a5a0e38b0e78b2619ceb11c2293b1ba\",\"rationale\":\"\",\"session_id\":\"sess-01\",\"ts\":\"2026-04-30 17:06:01\"}",
+      "canonical_hex": "7b226163746f725f6964223a2268756d616e3a616c696365222c2261667465725f7374617465223a22434f4e4649524d4544222c226265666f72655f7374617465223a2250524f504f5345445f4d41544348222c22656e7472795f6964223a22474c2d30303031222c226576656e745f74797065223a224d415443485f434f4e4649524d4544222c22666f726d6174223a22636c6f7365676174652e61756469745f6576656e74732e7631222c226d617463685f6964223a224d415443482d323032362d30342d30303432222c227061796c6f61645f6a736f6e223a6e756c6c2c22707265765f68617368223a2264333562633434386330323764373437363936336437663661353036336462663461356130653338623065373862323631396365623131633232393362316261222c22726174696f6e616c65223a22222c2273657373696f6e5f6964223a22736573732d3031222c227473223a22323032362d30342d33302031373a30363a3031227d",
+      "row_hash": "8aecdf7ec980364b2da3b10a84aa02b173906937aeb78cdfa76282a123b287d6"
+    }
+  ]
+}

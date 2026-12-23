@@ -6,6 +6,15 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Hash-chained audit log** (#111). Every `audit_events` row written by closegate now carries
+  `prev_hash` and `row_hash` (SHA-256 over a pinned canonical JSON form of the row plus
+  `prev_hash`), computed in the same transaction as the insert. `closegate-engine audit verify`
+  walks the chain, names the first edited, removed or reordered row and exits non-zero, and prints
+  the head hash so it can be recorded outside the database. It is now read-only: it inspects the
+  triggers in `sqlite_master` instead of writing a probe row, and `validate` no longer leaves a
+  `VALIDATE_PROBE` row. Existing databases gain the two columns on open; rows written before
+  that stay unhashed and are reported as such. The chain does not detect rows cut from the end.
+  See [Audit trail](documentation/concepts/audit-trail.md#hash-chain).
 - `closegate-engine audit tail --since/--until` prints audit events in a UTC time
   window (#23).
 - **Operator kill switch** (#81). `closegate-engine actor suspend <id> --by human:... --reason ...`

@@ -65,8 +65,11 @@ CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_events
 BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END;
 ```
 
-Verified by `closegate-engine audit verify` (which actively attempts both
-operations and asserts they raise) and by `tests/test_audit_append_only.py`.
+Verified by `closegate-engine audit verify` (which checks, read-only, that
+both triggers exist with these definitions) and by
+`tests/test_audit_append_only.py`. Each row also carries `prev_hash` and
+`row_hash`, a SHA-256 chain that `audit verify` walks to find rows edited or
+moved after the fact (#111; `store/audit_chain.py`, `tests/test_audit_chain.py`).
 
 `payload_json` is where the verbatim policy text lands for every blocked
 event:

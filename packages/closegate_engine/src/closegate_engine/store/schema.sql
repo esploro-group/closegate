@@ -69,7 +69,14 @@ CREATE TABLE IF NOT EXISTS audit_events (
   before_state  TEXT,
   after_state   TEXT,
   rationale     TEXT,
-  payload_json  TEXT
+  payload_json  TEXT,
+  -- Hash chain (#111), filled by AuditRepo.write (store/audit_chain.py).
+  -- row_hash = sha256 of the canonical form of this row plus prev_hash;
+  -- prev_hash = row_hash of the previous chained row (genesis: 64 zeros).
+  -- Databases created before #111 get the columns from
+  -- store/audit_chain.py:migrate_audit_chain(); their older rows stay NULL.
+  prev_hash     TEXT,
+  row_hash      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_audit_match ON audit_events(match_id);
 CREATE INDEX IF NOT EXISTS idx_audit_actor_ts ON audit_events(actor_id, ts);

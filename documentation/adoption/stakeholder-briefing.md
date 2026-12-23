@@ -111,7 +111,7 @@ days to get your own dollar number.
 |---|---|
 | Pilot succeeds but framework is open-source — what about support? | The framework's PyPI publish + MCP-registry presence + active GitHub Discussions are the support model. For enterprise SLAs the maintainer organization forms at v1.0. |
 | AI agent makes a wrong call | The policy gate refuses anything material without human confirmation. The agent cannot reach T3 actions structurally. |
-| Audit trail tampering | Append-only SQLite triggers; `audit verify` checks they are in place. No hash chain yet, so back up the database to immutable storage. |
+| Audit trail tampering | Append-only SQLite triggers plus a SHA-256 hash chain; `audit verify` checks both. The chain does not catch rows cut from the end, so record the head hash it prints and back up the database to immutable storage. |
 | Data drift between pilot start and production | The eval harness runs nightly and re-checks the same numbers; drift surfaces within a day. |
 | Team rejects the new workflow | The pilot success criteria include a 1–5 team satisfaction score; we walk away if ≤ 3 average. See [pilot-success-criteria](pilot-success-criteria.md). |
 

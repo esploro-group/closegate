@@ -86,5 +86,5 @@ def test_audit_verify_fails_when_trigger_missing(seeded_db, monkeypatch, trigger
     result = _audit_verify(seeded_db, monkeypatch)
 
     assert result.exit_code != 0
-    assert f"{operation} on audit_events succeeded (trigger missing)" in result.output
+    assert f"{trigger} trigger missing: {operation} on audit_events is not blocked" in result.output
     assert _audit_counts(seeded_db.db_path) == (before, 0)

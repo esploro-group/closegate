@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from closegate_engine.store.audit_chain import migrate_audit_chain
+
 SCHEMA_FILE = Path(__file__).parent / "schema.sql"
 
 
@@ -30,6 +32,7 @@ def apply_schema(cx: sqlite3.Connection) -> None:
     """Apply schema.sql idempotently, then upgrade tables created by older releases."""
     cx.executescript(SCHEMA_FILE.read_text())
     migrate_actor_status(cx)
+    migrate_audit_chain(cx)
 
 
 #: Columns added to ``actors`` for the operator kill switch (#81). ``CREATE TABLE

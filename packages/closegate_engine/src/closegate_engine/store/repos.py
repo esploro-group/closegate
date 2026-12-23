@@ -30,6 +30,12 @@ from closegate_engine.domain.models import (
     MatchState,
     MatchType,
 )
+from closegate_engine.store.audit_chain import (
+    CONTENT_FIELDS,
+    compute_row_hash,
+    migrate_audit_chain,
+)
+from closegate_engine.store.audit_chain import head_hash as audit_head_hash
 
 
 def _to_decimal(v: Any) -> Decimal:
@@ -328,24 +334,51 @@ class ActorRepo:
 class AuditRepo:
     @staticmethod
     def write(cx: sqlite3.Connection, event: AuditEvent) -> int:
-        cur = cx.execute(
-            """
-            INSERT INTO audit_events(actor_id, session_id, event_type, match_id, entry_id,
-                                     before_state, after_state, rationale, payload_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                event.actor_id,
-                event.session_id,
-                event.event_type,
-                event.match_id,
-                event.entry_id,
-                event.before_state,
-                event.after_state,
-                event.rationale,
-                _payload_to_str(event.payload_json),
-            ),
-        )
+        """Append one hash-chained row (#111) and return its id.
+
+        The previous row's hash is read and the new row inserted in one
+        ``BEGIN IMMEDIATE`` transaction: the caller's, or one opened here when
+        the connection is in autocommit mode, so two writers cannot both chain
+        onto the same row. ``ts`` is taken from SQLite's ``datetime('now')``
+        (the column default) before hashing, because the hash covers it.
+        """
+        own_tx = not cx.in_transaction
+        if own_tx:
+            migrate_audit_chain(cx)
+            cx.execute("BEGIN IMMEDIATE")
+        try:
+            if not own_tx:
+                migrate_audit_chain(cx)
+            ts = cx.execute("SELECT datetime('now')").fetchone()[0]
+            row = {
+                "ts": ts,
+                "actor_id": event.actor_id,
+                "session_id": event.session_id,
+                "event_type": event.event_type,
+                "match_id": event.match_id,
+                "entry_id": event.entry_id,
+                "before_state": event.before_state,
+                "after_state": event.after_state,
+                "rationale": event.rationale,
+                "payload_json": _payload_to_str(event.payload_json),
+            }
+            prev_hash = audit_head_hash(cx)
+            row_hash = compute_row_hash(row, prev_hash)
+            cur = cx.execute(
+                """
+                INSERT INTO audit_events(ts, actor_id, session_id, event_type, match_id,
+                                         entry_id, before_state, after_state, rationale,
+                                         payload_json, prev_hash, row_hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (*(row[name] for name in CONTENT_FIELDS), prev_hash, row_hash),
+            )
+            if own_tx:
+                cx.execute("COMMIT")
+        except BaseException:
+            if own_tx:
+                cx.execute("ROLLBACK")
+            raise
         return cur.lastrowid
 
     @staticmethod

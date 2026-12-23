@@ -8,7 +8,7 @@ Subcommands (Phase 0 scope):
   reset        Drop data/recon.db and reseed
   validate     Pre-flight: schema applied, seed sha256s, spec parses, triggers fire
   policy       Print parsed MatchingSpec
-  audit verify  Actively assert audit_events triggers reject UPDATE/DELETE
+  audit verify  Check the append-only triggers and the audit hash chain (read-only)
 
 Subcommands populated in later phases:
   recon run    service.run_recon_pass()
@@ -32,6 +32,7 @@ from rich.table import Table
 from closegate_engine.config import EngineSettings, MatchingSpec, load_matching_spec, load_settings
 from closegate_engine.domain.models import Actor, ActorKind
 from closegate_engine.engine.service import ReconciliationService
+from closegate_engine.store import audit_chain
 from closegate_engine.store import db as dbmod
 from closegate_engine.store.seed import load_entries_into_db, seed_sha_summary
 
@@ -989,24 +990,14 @@ def validate() -> None:
                 n_entries = _entries_count(cx)
                 console.print(f"[green]✓[/green] entries loaded: {n_entries}")
 
-                # 4. Append-only triggers fire.
-                cx.execute(
-                    "INSERT INTO audit_events(actor_id, event_type) VALUES (?, ?)",
-                    ("engine:v1", "VALIDATE_PROBE"),
-                )
-                audit_id = cx.execute("SELECT last_insert_rowid()").fetchone()[0]
-                try:
-                    cx.execute("UPDATE audit_events SET rationale='x' WHERE id=?", (audit_id,))
-                    failed.append("audit_no_update trigger missing")
-                    console.print("[red]✗[/red] audit_events accepted UPDATE — trigger missing")
-                except sqlite3.IntegrityError:
-                    console.print("[green]✓[/green] audit_no_update trigger fires")
-                try:
-                    cx.execute("DELETE FROM audit_events WHERE id=?", (audit_id,))
-                    failed.append("audit_no_delete trigger missing")
-                    console.print("[red]✗[/red] audit_events accepted DELETE — trigger missing")
-                except sqlite3.IntegrityError:
-                    console.print("[green]✓[/green] audit_no_delete trigger fires")
+                # 4. Append-only triggers in place. Read from sqlite_master, so validate
+                # adds no row to the append-only log (#9, #111).
+                for name, status in audit_chain.check_triggers(cx).items():
+                    if status == "ok":
+                        console.print(f"[green]✓[/green] {name} trigger in place")
+                    else:
+                        failed.append(f"{name} trigger {status}")
+                        console.print(f"[red]✗[/red] {name} trigger {status}")
         finally:
             cx.close()
 
@@ -1122,41 +1113,57 @@ def policy() -> None:
 
 @audit_app.command("verify")
 def audit_verify() -> None:
-    """Actively assert audit_events triggers reject UPDATE and DELETE."""
+    """Check the append-only triggers and walk the audit hash chain. Read-only.
+
+    Opens the database read-only, so it never adds a row (#9). Exits non-zero
+    if a trigger is missing or altered, or if any chained row fails its hash
+    check, naming the first broken row. Prints the head hash: record it
+    somewhere outside the database to detect rows later cut from the end.
+    """
     settings = load_settings()
     if not settings.db_path.exists():
         console.print("[red]✗[/red] DB missing — run `seed` first")
         raise typer.Exit(code=1)
-    cx = dbmod.connect(settings.db_path)
-    try:
-        # The append-only triggers still fire inside this transaction; ROLLBACK removes the probe
-        # whether verification passes or reports a missing trigger.
-        cx.execute("BEGIN IMMEDIATE")
-        try:
-            cx.execute(
-                "INSERT INTO audit_events(actor_id, event_type) VALUES (?, ?)",
-                ("engine:v1", "AUDIT_VERIFY_PROBE"),
-            )
-            audit_id = cx.execute("SELECT last_insert_rowid()").fetchone()[0]
-            ok = True
-            try:
-                cx.execute("UPDATE audit_events SET rationale='x' WHERE id=?", (audit_id,))
-                console.print("[red]✗[/red] UPDATE on audit_events succeeded (trigger missing)")
+    ok = True
+    with closing(sqlite3.connect(f"{settings.db_path.resolve().as_uri()}?mode=ro", uri=True)) as cx:
+        for name, status in audit_chain.check_triggers(cx).items():
+            op = audit_chain.EXPECTED_TRIGGERS[name][0]
+            if status == "ok":
+                console.print(f"[green]✓[/green] {op} blocked by {name} trigger")
+            else:
                 ok = False
-            except sqlite3.IntegrityError as exc:
-                console.print(f"[green]✓[/green] UPDATE blocked: {exc}")
-            try:
-                cx.execute("DELETE FROM audit_events WHERE id=?", (audit_id,))
-                console.print("[red]✗[/red] DELETE on audit_events succeeded (trigger missing)")
-                ok = False
-            except sqlite3.IntegrityError as exc:
-                console.print(f"[green]✓[/green] DELETE blocked: {exc}")
-            if not ok:
-                raise typer.Exit(code=1)
-        finally:
-            cx.execute("ROLLBACK")
-    finally:
-        cx.close()
+                console.print(
+                    f"[red]✗[/red] {name} trigger {status}: {op} on audit_events is not blocked"
+                )
+        report = audit_chain.verify_chain(cx)
+
+    if report.columns_missing:
+        console.print(
+            f"[yellow]![/yellow] audit_events has no hash columns yet; "
+            f"{report.total_rows} row(s) not chained. The next write through closegate "
+            "adds the columns and starts the chain."
+        )
+    elif report.unchained_prefix:
+        console.print(
+            f"[yellow]![/yellow] {report.unchained_prefix} row(s) written before the hash "
+            "chain started have no hashes and are not covered."
+        )
+    if report.ok:
+        console.print(
+            f"[green]✓[/green] hash chain intact: {report.chained_rows} chained row(s) "
+            f"of {report.total_rows}"
+        )
+        last = f"row {report.head_id}" if report.head_id is not None else "no chained rows"
+        console.print(f"  head: {report.head_hash} ({last})", markup=False, soft_wrap=True)
+    else:
+        ok = False
+        console.print(
+            f"[red]✗[/red] hash chain broken at audit_events row {report.broken_id}: "
+            f"{report.broken_reason}",
+        )
+        console.print(f"  {report.chained_rows} row(s) before it verified", markup=False)
+    if not ok:
+        raise typer.Exit(code=1)
 
 
 def _audit_bound(value: str | None, option: str) -> str | None:
