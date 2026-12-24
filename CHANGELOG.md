@@ -6,6 +6,7 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **CrewAI tool-call gate** (`examples/crewai`): `ClosegateToolGate` registers CrewAI before and after tool-call hooks that send each matching call to `POST /gate/tool-call` and map allow, deny and human approval onto it, failing closed and showing the agent closegate's reason
 - **Hash-chained audit log** (#111). Every `audit_events` row written by closegate now carries
   `prev_hash` and `row_hash` (SHA-256 over a pinned canonical JSON form of the row plus
   `prev_hash`), computed in the same transaction as the insert. `closegate-engine audit verify`

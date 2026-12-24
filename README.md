@@ -195,7 +195,7 @@ Each example runs against the real MCP server and has a smoke test that needs no
 | OpenAI Agents SDK | `MCPServerStdio` with `require_approval` | [examples/openai-agents](examples/openai-agents/) |
 | LangGraph | `langchain-mcp-adapters` + human-in-the-loop interrupts | [templates/langgraph-recon](templates/langgraph-recon/) |
 | Google ADK | `McpToolset` with `require_confirmation` | [examples/google-adk](examples/google-adk/) |
-| CrewAI | `MCPServerAdapter` + a `before_tool_call` hook | [examples/crewai](examples/crewai/) |
+| CrewAI | `MCPServerAdapter` + a `before_tool_call` hook; `ClosegateToolGate` gates the crew's own tools through `POST /gate/tool-call` | [examples/crewai](examples/crewai/) |
 | Mastra (TypeScript) | `@mastra/mcp` `MCPClient` | [templates/mastra-recon](templates/mastra-recon/) |
 | Slack | Escalations post to an incoming webhook; a human approves under their own identity | [examples/slack-hitl-webhook](examples/slack-hitl-webhook/) |
 | SIEM (Splunk, Datadog, Elastic) | Audit events as ECS-style JSON Lines with a resume cursor | [examples/siem-audit-export](examples/siem-audit-export/) |

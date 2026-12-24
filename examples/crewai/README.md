@@ -25,3 +25,11 @@ uv run --project examples/crewai python examples/crewai/smoke_test.py
 The smoke test runs `Crew.kickoff()` with a scripted `BaseLLM` that writes
 ReAct steps. The hook blocks the first `confirm_match` and approves the
 second, and the test checks that closegate still refuses the approved one.
+
+## Gate the crew's own tools
+
+`closegate_crewai_gate.py` has `ClosegateToolGate`, which sends each call to
+the tools you name to closegate's tool-call gate (`POST /gate/tool-call`)
+before it runs. See
+[Gate your crew's own tools](../../documentation/integrations/agent-crewai.md#gate-your-crews-own-tools).
+The smoke test runs it against a real gate on 127.0.0.1.
