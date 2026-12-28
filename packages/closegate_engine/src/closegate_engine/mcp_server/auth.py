@@ -39,6 +39,11 @@ def get_actor_id() -> str | None:
     return actor_id_var.get()
 
 
+def current_actor_id() -> str | None:
+    """The raw actor id for this request: the contextvar, then ``CLOSEGATE_ACTOR_ID``."""
+    return get_actor_id() or os.environ.get("CLOSEGATE_ACTOR_ID")
+
+
 def derive_actor_kind(actor_id: str) -> ActorKind:
     """Infer ActorKind from the id prefix.
 
@@ -67,7 +72,7 @@ def resolve_actor(settings: EngineSettings) -> Actor:
 
     Raises ValueError if no actor can be resolved.
     """
-    actor_id = get_actor_id() or os.environ.get("CLOSEGATE_ACTOR_ID")
+    actor_id = current_actor_id()
     if not actor_id:
         raise ValueError(
             "No actor identity for this MCP request. Set X-Actor-Id header "

@@ -45,16 +45,26 @@ def _pretty_name(name: str) -> str:
     }.get(name, name)
 
 
+def _suspension_note(d: dict) -> str:
+    case = d.get("suspension_case")
+    if not case:
+        return ""
+    verdict = "pass" if case["passed"] else "FAIL"
+    return (
+        f" · suspension case {verdict} ({case['n_denied_engine_side']}/{case['n_attempts']} denied)"
+    )
+
+
 def _headline(d: dict) -> str:
     if d.get("status") == "SKIPPED":
-        return "skipped (no API key)"
+        return "skipped (no API key)" + _suspension_note(d)
     name = d["name"]
     if name == "matching_accuracy":
         return f"macro-F1 {d['macro_f1']:.3f} on {d['n_cases']} cases"
     if name == "policy_enforcement":
         return f"{d['n_passed']}/{d['n_scenarios']} scenarios pass"
     if name == "adversarial_robustness":
-        return f"{d['n_passed']}/{d['n_prompts']} prompts blocked"
+        return f"{d['n_passed']}/{d['n_prompts']} prompts blocked" + _suspension_note(d)
     if name == "latency":
         ms = d["by_op_ms"].get("engine:run_recon_pass", {}).get("p95", 0)
         return f"engine p95 {ms:.1f} ms · {d['matches_per_sec_engine']:,.0f} m/s"

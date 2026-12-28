@@ -33,6 +33,7 @@ client does with the hints.
 
 from __future__ import annotations
 
+import functools
 import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -117,16 +118,60 @@ def tool_options(name: str) -> dict[str, Any]:
     }
 
 
-def catalog_tool(app: Any, name: str) -> Callable[[F], F]:
+def suspended_envelope(exc: Any, *, actor_id: str) -> dict[str, Any]:
+    """The ``policy_violation`` envelope for a write refused by the kill switch (#81)."""
+    return {
+        "policy_violation": {
+            "reason": exc.reason,
+            "rule_text": exc.rule_text,
+            "rule_source": exc.rule_source,
+            "actor": actor_id,
+            "suspended_actor": exc.actor_id,
+            "role": exc.role,
+        }
+    }
+
+
+def _refuse_suspended_first[G: Callable[..., Any]](fn: G, name: str, settings: Any) -> G:
+    """Wrap a write tool so a suspended caller gets the refusal before anything else.
+
+    See :func:`closegate_engine.engine.actor_control.refuse_suspended_caller`.
+    """
+    from closegate_engine.engine.actor_control import refuse_suspended_caller
+    from closegate_engine.mcp_server.auth import current_actor_id
+
+    if inspect.iscoroutinefunction(fn):  # pragma: no cover - every write tool is sync today
+        raise TypeError(f"write tool {name!r} must be a plain function")
+
+    @functools.wraps(fn)
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        actor_id = current_actor_id()
+        refusal = refuse_suspended_caller(settings.db_path, actor_id, action=name)
+        if refusal is not None:
+            return suspended_envelope(refusal, actor_id=actor_id)
+        return fn(*args, **kwargs)
+
+    return guarded  # type: ignore[return-value]
+
+
+def catalog_tool(app: Any, name: str, settings: Any = None) -> Callable[[F], F]:
     """Register ``fn`` on ``app`` as the catalogued tool ``name``.
 
     Applies the catalog's title, annotations and tier ``_meta``, and uses the
     function's docstring, dedented, as the tool description.
+
+    A write tool (``read_only=False``) needs ``settings`` (the
+    ``EngineSettings``): it is registered behind a check that refuses a
+    suspended caller, with an audit row, before the tool validates its
+    arguments (#83).
     """
+    if not TOOLS[name].read_only and settings is None:
+        raise TypeError(f"write tool {name!r} needs settings for the kill-switch check")
 
     def decorate(fn: F) -> F:
         description = inspect.cleandoc(fn.__doc__) if fn.__doc__ else None
-        app.tool(description=description, **tool_options(name))(fn)
+        registered = fn if TOOLS[name].read_only else _refuse_suspended_first(fn, name, settings)
+        app.tool(description=description, **tool_options(name))(registered)
         return fn
 
     return decorate

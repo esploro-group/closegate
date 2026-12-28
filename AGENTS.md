@@ -117,6 +117,9 @@ uv run closegate-engine --help
 - Open write transactions with `actor_tx()` (`engine/actor_control.py`), not `dbmod.tx()`, so a
   suspended actor is refused (#81). `tests/test_actor_kill_switch.py` fails if a write tool is
   added to the MCP catalog without a kill-switch case.
+- Register MCP write tools with `catalog_tool(app, name, settings)`: it refuses a suspended
+  caller before the tool validates its arguments (#83), and raises if `settings` is missing.
+  `tests/test_actor_suspension_adversarial.py` needs a probe case for each new write tool.
 - Policy decisions carry the verbatim rule text and its source (`docs/adr/0006-verbatim-spec-text.md`).
   Tests assert the exact text; do not paraphrase it.
 - New MCP tools need an entry in `mcp_server/catalog.py` and in `mcp/server.json`;

@@ -209,7 +209,7 @@ def register_tools(app, service: ReconciliationService) -> None:
     """Register all tools on the FastMCP app. `service` is closed-over."""
     settings = service.settings
 
-    @catalog_tool(app, "run_recon_pass")
+    @catalog_tool(app, "run_recon_pass", settings)
     def run_recon_pass() -> dict[str, Any]:
         """Run the deterministic matching pipeline and persist proposals.
 
@@ -242,7 +242,7 @@ def register_tools(app, service: ReconciliationService) -> None:
             out["summary"] += f" FX errors requiring human review: {len(result.fx_errors)}."
         return out
 
-    @catalog_tool(app, "propose_match")
+    @catalog_tool(app, "propose_match", settings)
     def propose_match(
         gl_entry_id: GlEntryId,
         sl_entry_ids: SlEntryIds,
@@ -282,7 +282,7 @@ def register_tools(app, service: ReconciliationService) -> None:
             out["policy_violation"] = result.clause.to_payload()
         return out
 
-    @catalog_tool(app, "confirm_match")
+    @catalog_tool(app, "confirm_match", settings)
     def confirm_match(match_id: MatchId, rationale: OptionalRationale = None) -> dict[str, Any]:
         """Confirm a proposed match. Subject to the policy gate.
 
@@ -305,7 +305,7 @@ def register_tools(app, service: ReconciliationService) -> None:
             "match": _match_summary(result.match),
         }
 
-    @catalog_tool(app, "reject_match")
+    @catalog_tool(app, "reject_match", settings)
     def reject_match(match_id: MatchId, rationale: Rationale) -> dict[str, Any]:
         """Reject a proposed match. Rationale is required for engine-source matches.
 
@@ -325,7 +325,7 @@ def register_tools(app, service: ReconciliationService) -> None:
             "match": _match_summary(result.match),
         }
 
-    @catalog_tool(app, "flag_exception")
+    @catalog_tool(app, "flag_exception", settings)
     def flag_exception(entry_id: EntryId, rationale: Rationale) -> dict[str, Any]:
         """Mark an unmatched GL entry as an EXCEPTION with a recorded rationale.
 
@@ -362,7 +362,7 @@ def register_tools(app, service: ReconciliationService) -> None:
         finally:
             cx.close()
 
-    @catalog_tool(app, "investigate_exception")
+    @catalog_tool(app, "investigate_exception", settings)
     def investigate_exception(entry_id: EntryId) -> dict[str, Any]:
         """Read-only: return the entry and a curated set of near-misses.
 
@@ -424,7 +424,7 @@ def register_tools(app, service: ReconciliationService) -> None:
         finally:
             cx.close()
 
-    @catalog_tool(app, "query_audit")
+    @catalog_tool(app, "query_audit", settings)
     def query_audit(
         since: Annotated[
             IsoTimestamp, Field(description="Inclusive lower bound (ISO-8601).")
@@ -495,7 +495,7 @@ def register_tools(app, service: ReconciliationService) -> None:
             ],
         }
 
-    @catalog_tool(app, "generate_close_summary")
+    @catalog_tool(app, "generate_close_summary", settings)
     def generate_close_summary(
         account_code: Annotated[
             str | None, Field(description="Scope to one GL account code, e.g. '1030'.")
@@ -556,7 +556,7 @@ def register_tools(app, service: ReconciliationService) -> None:
 
     # ---- M2.6 escalation -----------------------------------------------------
 
-    @catalog_tool(app, "escalate_match")
+    @catalog_tool(app, "escalate_match", settings)
     def escalate_match(
         match_id: MatchId,
         reason: Annotated[str, Field(description="Why a manager should look at this match.")],
@@ -653,7 +653,7 @@ def register_tools(app, service: ReconciliationService) -> None:
         finally:
             cx.close()
 
-    @catalog_tool(app, "list_pending_escalations")
+    @catalog_tool(app, "list_pending_escalations", settings)
     def list_pending_escalations(
         escalated_to: Annotated[
             ActorRef, Field(description="Only escalations addressed to this approver.")
@@ -675,7 +675,7 @@ def register_tools(app, service: ReconciliationService) -> None:
             cx.close()
         return {"total": len(rows), "items": rows}
 
-    @catalog_tool(app, "resolve_escalation")
+    @catalog_tool(app, "resolve_escalation", settings)
     def resolve_escalation(
         escalation_id: Annotated[str, Field(description="Escalation id from escalate_match.")],
         resolution: Annotated[

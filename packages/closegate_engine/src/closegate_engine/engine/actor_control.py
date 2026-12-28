@@ -38,6 +38,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 from closegate_policy.clauses import ACTOR_SUSPENDED_CLAUSE
 from closegate_policy.clock import gate_now_utc
@@ -165,6 +166,40 @@ def actor_tx(
         raise
 
 
+def refuse_suspended_caller(
+    db_path: Path, actor_id: str | None, *, action: str
+) -> ActorSuspended | None:
+    """Refuse a suspended caller before a write tool looks at its arguments (#83).
+
+    Write tools check ids, enums and payloads before they open their
+    :func:`actor_tx`. Without this check a suspended agent probing with bad
+    arguments would get a not-found or invalid-argument answer, with no audit
+    row, instead of the refusal. The MCP catalog runs this first for every write
+    tool (:func:`closegate_engine.mcp_server.catalog.catalog_tool`).
+
+    It does not replace the check inside the write transaction: an actor
+    suspended after this returns ``None`` is still refused there. Returns the
+    error (its refusal row already committed) or ``None`` when ``actor_id`` is
+    missing, unknown or active.
+    """
+    if not actor_id:
+        return None
+    cx = dbmod.connect(db_path)
+    try:
+        dbmod.migrate_actor_status(cx)
+        record = ActorRepo.get_record(cx, actor_id)
+        if record is None or not record.is_suspended:
+            return None
+        try:
+            with actor_tx(cx, actor_id, action=action):
+                pass  # resumed in between: nothing to refuse
+        except ActorSuspended as exc:
+            return exc
+        return None
+    finally:
+        cx.close()
+
+
 # ---------------------------------------------------------------------------
 # Operator control
 # ---------------------------------------------------------------------------
@@ -286,6 +321,7 @@ __all__ = [
     "get_actor_record",
     "list_actor_records",
     "refuse_if_suspended",
+    "refuse_suspended_caller",
     "resume_actor",
     "suspend_actor",
 ]

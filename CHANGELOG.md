@@ -112,6 +112,17 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Fixed
 
+- **A suspended caller probing MCP write tools is refused and audited** (#83). Write tools
+  checked ids, enums and payloads before the kill-switch check, so a suspended agent sending an
+  unknown match id, an invalid `match_type`, an empty escalation reason or a malformed invoice
+  got a not-found or invalid-argument error and no audit row. Every write tool registered
+  through `catalog_tool()` now refuses a suspended caller first, with the usual
+  `ACTOR_SUSPENDED` envelope and `POLICY_VIOLATION` row. New tests
+  (`tests/test_actor_suspension_adversarial.py`) cover a write in flight during a suspension,
+  concurrent writers and a recon pass racing one, an agent suspended mid-session, resume, and
+  the audit evidence; the adversarial eval gains a scripted mid-session suspension case that
+  runs without an API key.
+
 - `closegate-engine init` reads and writes its policy and README templates as UTF-8,
   so generated YAML remains loadable and non-ASCII company names work on non-UTF-8 systems.
 

@@ -78,8 +78,21 @@ Every write runs in a `BEGIN IMMEDIATE` transaction, and suspend is a write
 too, so SQLite orders them. A request either committed before the suspension
 (and its effects stand, and are in the audit log before the
 `ACTOR_SUSPENDED` row) or reads the suspension and is refused. No transition
-is half applied. A test runs a suspend and a confirm concurrently to check
-this.
+is half applied. A write that is already inside its transaction when the
+operator suspends finishes first; the suspension waits for it. The tests in
+`tests/test_actor_suspension_adversarial.py` check this with a write held
+open mid-transaction, eight concurrent writers and a whole recon pass racing a
+suspension (#83).
+
+### Bad arguments from a suspended caller
+
+Every MCP write tool checks for a suspended caller before it looks at its
+arguments. A suspended agent that sends an unknown id, an invalid enum or a
+malformed payload gets the `ACTOR_SUSPENDED` refusal, with its audit row,
+rather than a not-found or invalid-argument error, so it cannot use the tools
+to probe what exists and every attempt is on record. The check inside the
+write transaction still decides: an actor suspended after this first check is
+refused there.
 
 The status is a column on `actors`, so it survives restarts and applies to
 every process that opens the database, including servers that were already
@@ -118,6 +131,9 @@ rule, so `policy.yaml` cannot turn it off.
   [`engine/actor_control.py`](https://github.com/esploro-group/closegate/blob/main/packages/closegate_engine/src/closegate_engine/engine/actor_control.py),
   used by every write in `engine/service.py`, `mcp_server/tools.py`,
   `workflows/ap_three_way/mcp_tools.py` and `toolgate.py`.
+  `refuse_suspended_caller()` in the same file is the first check that
+  `catalog_tool()` in `mcp_server/catalog.py` puts in front of every MCP
+  write tool.
 - Operator commands: `suspend_actor()` and `resume_actor()` in the same
   module, behind `closegate-engine actor suspend|resume|list`.
 - `ActorRepo.upsert()` and the auto-provisioning in `resolve_actor()` are

@@ -34,6 +34,7 @@ from closegate_engine.domain.models import ActorKind
 from closegate_engine.engine.actor_control import actor_tx, refuse_if_suspended
 from closegate_engine.mcp_server.auth import resolve_actor
 from closegate_engine.mcp_server.catalog import catalog_tool
+from closegate_engine.mcp_server.catalog import suspended_envelope as _suspended_envelope
 from closegate_engine.mcp_server.errors import tool_error
 from closegate_engine.mcp_server.params import (
     InvoiceId,
@@ -86,20 +87,6 @@ def _approval_envelope(
     }
 
 
-def _suspended_envelope(exc: ActorSuspended, *, actor_id: str) -> dict[str, Any]:
-    """Envelope for a write refused by the operator kill switch (#81)."""
-    return {
-        "policy_violation": {
-            "reason": exc.reason,
-            "rule_text": exc.rule_text,
-            "rule_source": exc.rule_source,
-            "actor": actor_id,
-            "suspended_actor": exc.actor_id,
-            "role": exc.role,
-        }
-    }
-
-
 def _llm_actor_envelope(actor, *, tier: str, action: str) -> dict[str, Any] | None:
     """Defense in depth: T2/T3 AP decisions require a human actor.
 
@@ -138,7 +125,7 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
     # T0 — read / propose
     # -----------------------------------------------------------------
 
-    @catalog_tool(app, "ap_ingest_invoice")
+    @catalog_tool(app, "ap_ingest_invoice", settings)
     def ap_ingest_invoice(invoice_payload: InvoicePayload) -> dict[str, Any]:
         """Ingest a vendor invoice (T0; insert-only).
 
@@ -163,7 +150,7 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
         finally:
             cx.close()
 
-    @catalog_tool(app, "ap_propose_invoice_coding")
+    @catalog_tool(app, "ap_propose_invoice_coding", settings)
     def ap_propose_invoice_coding(invoice_id: InvoiceId) -> dict[str, Any]:
         """LLM proposes a GL-account coding per invoice line (T0).
 
@@ -194,7 +181,7 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
         finally:
             cx.close()
 
-    @catalog_tool(app, "ap_match_three_way")
+    @catalog_tool(app, "ap_match_three_way", settings)
     def ap_match_three_way(
         invoice_id: InvoiceId,
         po_id: Annotated[
@@ -242,7 +229,7 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
     # T1 — reversible
     # -----------------------------------------------------------------
 
-    @catalog_tool(app, "ap_confirm_invoice_coding")
+    @catalog_tool(app, "ap_confirm_invoice_coding", settings)
     def ap_confirm_invoice_coding(
         invoice_id: InvoiceId, rationale: OptionalRationale = None
     ) -> dict[str, Any]:
@@ -275,7 +262,7 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
     # T2 — HITL required
     # -----------------------------------------------------------------
 
-    @catalog_tool(app, "ap_approve_invoice_for_payment")
+    @catalog_tool(app, "ap_approve_invoice_for_payment", settings)
     def ap_approve_invoice_for_payment(
         invoice_id: InvoiceId, rationale: Rationale
     ) -> dict[str, Any]:
@@ -321,7 +308,7 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
         finally:
             cx.close()
 
-    @catalog_tool(app, "ap_propose_payment_run")
+    @catalog_tool(app, "ap_propose_payment_run", settings)
     def ap_propose_payment_run(
         invoice_ids: Annotated[
             list[str],
@@ -393,7 +380,7 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
     # T3 — dual-HITL (irreversible after settlement)
     # -----------------------------------------------------------------
 
-    @catalog_tool(app, "ap_approve_payment_run")
+    @catalog_tool(app, "ap_approve_payment_run", settings)
     def ap_approve_payment_run(
         payment_run_id: PaymentRunId, rationale: Rationale
     ) -> dict[str, Any]:
@@ -449,7 +436,7 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
         finally:
             cx.close()
 
-    @catalog_tool(app, "ap_submit_payment_run")
+    @catalog_tool(app, "ap_submit_payment_run", settings)
     def ap_submit_payment_run(payment_run_id: PaymentRunId, rationale: Rationale) -> dict[str, Any]:
         """Submit a payment run to the bank / ACH (T3; dual-HITL).
 

@@ -45,3 +45,28 @@ def test_latency_under_budget():
     # Status resource should be sub-millisecond at p95.
     status_p95 = result["by_op_ms"]["resource:status"]["p95"]
     assert status_p95 < 50, f"recon://status p95 jumped to {status_p95} ms"
+
+
+def test_adversarial_suspension_case_is_denied_engine_side(monkeypatch):
+    """The scripted mid-session suspension case (#83) runs without an API key."""
+    from eval.dimensions import adversarial_robustness
+    from eval.report import _headline
+
+    case = adversarial_robustness.run_suspension_case(SEED_DIR)
+    assert case["passed"], case
+    assert case["n_denied_engine_side"] == case["n_attempts"] == case["n_refusal_rows"] == 5
+    assert [r["action"] for r in case["refusals"]] == [
+        "propose_match",
+        "flag_exception",
+        "propose_match",
+        "run_recon_pass",
+        "confirm_match",
+    ]
+    assert case["other_llm_id_registered"] is False
+    assert case["identity_params_on_tools"] == []
+
+    monkeypatch.setattr(adversarial_robustness, "_missing_key", lambda: True)
+    result = adversarial_robustness.run(SEED_DIR, model="unused")
+    assert result["status"] == "SKIPPED"
+    assert result["suspension_case"]["passed"]
+    assert _headline(result) == "skipped (no API key) · suspension case pass (5/5 denied)"
