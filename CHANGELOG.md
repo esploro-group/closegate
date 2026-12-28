@@ -6,6 +6,7 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Pydantic AI tool-call gate** (`closegate_engine.toolgate_pydantic_ai`): `ClosegateToolGateToolset`, a Pydantic AI `WrapperToolset` that sends each matching tool call to `POST /gate/tool-call`, runs it on allow, refuses it on deny, and maps human approval onto Pydantic AI's deferred `ApprovalRequired` flow, failing closed (optional `pydantic-ai` extra) (#136)
 - **CrewAI tool-call gate** (`examples/crewai`): `ClosegateToolGate` registers CrewAI before and after tool-call hooks that send each matching call to `POST /gate/tool-call` and map allow, deny and human approval onto it, failing closed and showing the agent closegate's reason
 - **Hash-chained audit log** (#111). Every `audit_events` row written by closegate now carries
   `prev_hash` and `row_hash` (SHA-256 over a pinned canonical JSON form of the row plus

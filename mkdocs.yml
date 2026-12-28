@@ -301,6 +301,7 @@ nav:
     - OpenAI Agents SDK: integrations/agent-openai-agents.md
     - LangGraph: integrations/agent-langgraph.md
     - Google ADK: integrations/agent-google-adk.md
+    - Pydantic AI: integrations/agent-pydantic-ai.md
     - CrewAI: integrations/agent-crewai.md
     - Mastra: integrations/agent-mastra.md
     - Slack HITL via webhook: integrations/slack-hitl-webhook.md

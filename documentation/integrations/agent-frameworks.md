@@ -18,6 +18,7 @@ against the real server without an LLM API key.
 | [OpenAI Agents SDK](agent-openai-agents.md) | `MCPServerStdio`, `require_approval` | [`examples/openai-agents`](https://github.com/esploro-group/closegate/tree/main/examples/openai-agents) | full agent loop, scripted model |
 | [LangGraph](agent-langgraph.md) | `langchain-mcp-adapters`, `HumanInTheLoopMiddleware` | [`templates/langgraph-recon`](https://github.com/esploro-group/closegate/tree/main/templates/langgraph-recon) | full graph, scripted model |
 | [Google ADK](agent-google-adk.md) | `McpToolset`, `require_confirmation` | [`examples/google-adk`](https://github.com/esploro-group/closegate/tree/main/examples/google-adk) | full runner, scripted model |
+| [Pydantic AI](agent-pydantic-ai.md) | `WrapperToolset`, deferred approval | [Local journal](agent-pydantic-ai.md#wrap-the-tools) | scripted agent, loopback gate |
 | [CrewAI](agent-crewai.md) | `MCPServerAdapter`, `before_tool_call` | [`examples/crewai`](https://github.com/esploro-group/closegate/tree/main/examples/crewai) | full crew, scripted model |
 | [Mastra](agent-mastra.md) | `MCPClient`, Agent `beforeToolCall` hook | [`templates/mastra-recon`](https://github.com/esploro-group/closegate/tree/main/templates/mastra-recon) | tools listed and executed |
 | [Slack HITL via webhook](slack-hitl-webhook.md) | escalation → outbox → `SlackNotifier` blocks | [`examples/slack-hitl-webhook`](https://github.com/esploro-group/closegate/tree/main/examples/slack-hitl-webhook) | local webhook receiver |
