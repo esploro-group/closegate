@@ -73,6 +73,9 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Changed
 
+- The LangChain tool gate marks blocked calls as errors, reports HTTP status
+  codes without response bodies, validates timeouts, rejects bearer tokens
+  over non-loopback HTTP and warns about already-prefixed tool names (#150).
 - **MCP registry name** is now `io.github.esploro-group/closegate-engine` (was
   `io.github.neul-labs/closegate-engine`), matching the repository's current owner. The
   manifest, PyPI README marker and container label are pinned to the same value by

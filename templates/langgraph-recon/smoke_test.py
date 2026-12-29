@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import warnings
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
@@ -109,6 +110,46 @@ def running_gate(env: dict[str, str]):
             proc.wait(timeout=10)
 
 
+def check_gate_configuration() -> None:
+    """Check configuration at construction time without connecting to any host."""
+    actor = "llm:langgraph-demo"
+    url = "http://localhost:8001"
+    for timeout in (None, 0, -1):
+        try:
+            ClosegateToolGateMiddleware(gate_url=url, actor_id=actor, timeout=timeout)
+        except ValueError as exc:
+            assert "timeout" in str(exc), exc
+        else:
+            raise AssertionError(f"Accepted invalid timeout {timeout!r}")
+
+    for host in ("localhost", "127.0.0.1", "127.42.0.7", "[::1]"):
+        ClosegateToolGateMiddleware(gate_url=f"http://{host}:8001", actor_id=actor, token="demo")
+    ClosegateToolGateMiddleware(gate_url="https://gate.example", actor_id=actor, token="demo")
+    ClosegateToolGateMiddleware(gate_url="http://gate.example", actor_id=actor)
+    for host in ("gate.example", "127.0.0.1.example", "192.0.2.1", "[::2]"):
+        try:
+            ClosegateToolGateMiddleware(gate_url=f"http://{host}", actor_id=actor, token="demo")
+        except ValueError as exc:
+            assert "HTTPS" in str(exc) and "loopback" in str(exc), exc
+        else:
+            raise AssertionError(f"Accepted a token over plain HTTP to {host}")
+
+    prefix = "mcp__ledger__"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for tools in (["post_journal"], "^post_.*", None):
+            ClosegateToolGateMiddleware(
+                gate_url=url, actor_id=actor, tools=tools, name_prefix=prefix
+            )
+        assert not caught, caught
+        ClosegateToolGateMiddleware(
+            gate_url=url, actor_id=actor, tools=["mcp__ledger__post_journal"], name_prefix=prefix
+        )
+        (warning,) = caught
+        assert "name_prefix" in str(warning.message), warning.message
+    print("[ok] Timeout, loopback token rules and tool prefix warnings")
+
+
 async def check_tool_gate(db: Path) -> None:
     """Run two agent-owned tools with the same gate map as the harness hook."""
     executed = []
@@ -128,7 +169,9 @@ async def check_tool_gate(db: Path) -> None:
         path = GATE_EXAMPLE / "payloads" / f"journal-{size}.json"
         return json.loads(path.read_text(encoding="utf-8"))["tool_input"]
 
-    async def invoke(name: str, args: dict, *, sync: bool = False) -> str:
+    async def invoke(
+        name: str, args: dict, *, sync: bool = False, expected_status: str = "success"
+    ) -> str:
         call = {"id": "call-1", "name": name, "args": args}
         model = ScriptedChatModel(
             messages=iter([AIMessage("", tool_calls=[call]), AIMessage("Done")])
@@ -141,6 +184,7 @@ async def check_tool_gate(db: Path) -> None:
             result = await agent.ainvoke(inputs)
         (reply,) = [m for m in result["messages"] if isinstance(m, ToolMessage)]
         assert reply.tool_call_id == call["id"]
+        assert reply.status == expected_status, reply
         return str(reply.content)
 
     small, large = journal("small"), journal("large")
@@ -176,11 +220,24 @@ async def check_tool_gate(db: Path) -> None:
 
         gate = middleware(url, "wrong-token")
         with patch("tool_gate.HTTPConnection", RecordingConnection):
-            rejected = await invoke("post_journal", small)
+            rejected = await invoke("post_journal", small, expected_status="error")
         assert statuses == [401], statuses
-        assert "could not be reached" in rejected, rejected
+        assert "HTTP 401" in rejected, rejected
+        assert "unauthorized" not in rejected and "missing or invalid bearer token" not in rejected
+        assert "wrong-token" not in rejected
         assert not executed, executed
         print("[ok] Wrong token returned HTTP 401 and blocked the journal")
+
+        # The example map denies ledger tools other than those it explicitly allows.
+        gate = ClosegateToolGateMiddleware(
+            gate_url=url,
+            actor_id=actor,
+            token=env["CLOSEGATE_MCP_AUTH_TOKEN"],
+            name_prefix="mcp__ledger__",
+        )
+        denied = await invoke("local_status", {}, expected_status="error")
+        assert "effect: deny" in denied and "audit row" in denied, denied
+        print("[ok] Policy denial returned an error with the rule and audit row")
 
         gate = middleware(url, env["CLOSEGATE_MCP_AUTH_TOKEN"])
         assert await invoke("post_journal", small) == "Journal posted"
@@ -197,7 +254,7 @@ async def check_tool_gate(db: Path) -> None:
         assert audit["harness"] == "langchain", audit
         print("[ok] Small journal ran and was audited as TOOL_CALL_ALLOWED")
 
-        held = await invoke("post_journal", large)
+        held = await invoke("post_journal", large, expected_status="error")
         assert executed == [small]
         assert "waiting for approval" in held, held
         rid = pending_id()
@@ -211,7 +268,9 @@ async def check_tool_gate(db: Path) -> None:
             check=True,
         )
         # Change only the memo while the original approval is still unused.
-        changed = await invoke("post_journal", {**large, "memo": "Different invoice"})
+        changed = await invoke(
+            "post_journal", {**large, "memo": "Different invoice"}, expected_status="error"
+        )
         assert "waiting for approval" in changed, changed
         changed_id = pending_id()
         assert changed_id != rid
@@ -222,12 +281,12 @@ async def check_tool_gate(db: Path) -> None:
         assert await invoke("post_journal", large) == "Journal posted"
         assert executed == [small, large]
         # Exercise wrap_tool_call through the synchronous agent API.
-        again = await invoke("post_journal", large, sync=True)
+        again = await invoke("post_journal", large, sync=True, expected_status="error")
         assert "waiting for approval" in again and rid not in again, again
         assert executed == [small, large]
         print("[ok] Human approval released one call and the sync retry was held again")
 
-    blocked = await invoke("post_journal", small)
+    blocked = await invoke("post_journal", small, expected_status="error")
     assert "could not be reached" in blocked, blocked
     assert executed == [small, large]
     print("[ok] Protected tool blocked when gate is unavailable")
@@ -239,6 +298,7 @@ async def check_tool_gate(db: Path) -> None:
 
 
 async def main_async() -> int:
+    check_gate_configuration()
     with tempfile.TemporaryDirectory(prefix="closegate-smoke-langgraph-") as tmp:
         await check_tool_gate(Path(tmp) / "gate.db")
 

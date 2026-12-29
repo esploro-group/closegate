@@ -73,11 +73,21 @@ agent = create_agent(model, tools=[post_journal], middleware=[gate])
 Put the gate **last** in `middleware=[...]` so it checks the final arguments
 and every retry passes through the gate again.
 
+Set `timeout` to a positive, finite number of seconds. If you supply a bearer
+token, use HTTPS. Plain HTTP with a token is accepted only for `localhost`,
+addresses in `127.0.0.0/8` and `::1`. Other HTTP hosts raise `ValueError`
+when you create the middleware.
+
 Set the `llm:` identity in your application. The model cannot supply it as a
 tool argument. The middleware matches names or a regular expression before
 adding the prefix. Here it sends `mcp__ledger__post_journal` to
 `POST /gate/tool-call` with `harness="langchain"`. Other tools run without
-contacting the gate. Omit `tools` to check every tool.
+contacting the gate. Omit `tools` to check every tool. A name in the list
+that already starts with `name_prefix` triggers a warning.
+
+Every blocked call returns a `ToolMessage` with `status="error"`, including
+calls waiting for human approval. For a non-200 response the message includes
+the HTTP status code and omits the response body.
 
 - **Allow** runs the tool.
 - **Deny** returns a `ToolMessage` with the rule text, rule source and audit row ID.
