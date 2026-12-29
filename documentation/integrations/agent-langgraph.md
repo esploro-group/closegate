@@ -70,6 +70,9 @@ gate = ClosegateToolGateMiddleware(
 agent = create_agent(model, tools=[post_journal], middleware=[gate])
 ```
 
+Put the gate **last** in `middleware=[...]` so it checks the final arguments
+and every retry passes through the gate again.
+
 Set the `llm:` identity in your application. The model cannot supply it as a
 tool argument. The middleware matches names or a regular expression before
 adding the prefix. Here it sends `mcp__ledger__post_journal` to

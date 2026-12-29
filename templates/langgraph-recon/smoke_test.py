@@ -128,13 +128,17 @@ async def check_tool_gate(db: Path) -> None:
         path = GATE_EXAMPLE / "payloads" / f"journal-{size}.json"
         return json.loads(path.read_text(encoding="utf-8"))["tool_input"]
 
-    async def invoke(name: str, args: dict) -> str:
+    async def invoke(name: str, args: dict, *, sync: bool = False) -> str:
         call = {"id": "call-1", "name": name, "args": args}
         model = ScriptedChatModel(
             messages=iter([AIMessage("", tool_calls=[call]), AIMessage("Done")])
         )
         agent = create_agent(model, tools=[post_journal, local_status], middleware=[gate])
-        result = await agent.ainvoke({"messages": [("user", "Run the demo tool")]})
+        inputs = {"messages": [("user", "Run the demo tool")]}
+        if sync:
+            result = await asyncio.to_thread(agent.invoke, inputs)
+        else:
+            result = await agent.ainvoke(inputs)
         (reply,) = [m for m in result["messages"] if isinstance(m, ToolMessage)]
         assert reply.tool_call_id == call["id"]
         return str(reply.content)
@@ -144,14 +148,41 @@ async def check_tool_gate(db: Path) -> None:
     env = server_env(actor, db)
     env["CLOSEGATE_TOOL_GATE_MAP"] = str(GATE_EXAMPLE / "tool-gate.yaml")
     env["CLOSEGATE_MCP_AUTH_TOKEN"] = secrets.token_hex(16)
-    with running_gate(env) as url:
-        gate = ClosegateToolGateMiddleware(
+
+    def pending_id() -> str:
+        (pending,) = json.loads(
+            subprocess.check_output([*ENGINE, "toolgate", "pending", "--json"], env=env)
+        )
+        return pending["request_id"]
+
+    def middleware(url: str, token: str) -> ClosegateToolGateMiddleware:
+        return ClosegateToolGateMiddleware(
             gate_url=url,
             actor_id=actor,
-            token=env["CLOSEGATE_MCP_AUTH_TOKEN"],
+            token=token,
             tools=["post_journal"],
             name_prefix="mcp__ledger__",
         )
+
+    with running_gate(env) as url:
+        # Observe the real response without replacing the gate's authentication check.
+        statuses = []
+
+        class RecordingConnection(HTTPConnection):
+            def getresponse(self):
+                response = super().getresponse()
+                statuses.append(response.status)
+                return response
+
+        gate = middleware(url, "wrong-token")
+        with patch("tool_gate.HTTPConnection", RecordingConnection):
+            rejected = await invoke("post_journal", small)
+        assert statuses == [401], statuses
+        assert "could not be reached" in rejected, rejected
+        assert not executed, executed
+        print("[ok] Wrong token returned HTTP 401 and blocked the journal")
+
+        gate = middleware(url, env["CLOSEGATE_MCP_AUTH_TOKEN"])
         assert await invoke("post_journal", small) == "Journal posted"
         assert executed == [small]
         with closing(sqlite3.connect(db)) as cx:
@@ -169,10 +200,7 @@ async def check_tool_gate(db: Path) -> None:
         held = await invoke("post_journal", large)
         assert executed == [small]
         assert "waiting for approval" in held, held
-        (pending,) = json.loads(
-            subprocess.check_output([*ENGINE, "toolgate", "pending", "--json"], env=env)
-        )
-        rid = pending["request_id"]
+        rid = pending_id()
         assert f"closegate-engine toolgate approve {rid}" in held, held
         print(f"[ok] Large journal held for approval ({rid})")
 
@@ -182,12 +210,22 @@ async def check_tool_gate(db: Path) -> None:
             env={**env, "CLOSEGATE_ACTOR_ID": "human:controller"},
             check=True,
         )
+        # Change only the memo while the original approval is still unused.
+        changed = await invoke("post_journal", {**large, "memo": "Different invoice"})
+        assert "waiting for approval" in changed, changed
+        changed_id = pending_id()
+        assert changed_id != rid
+        assert f"closegate-engine toolgate approve {changed_id}" in changed, changed
+        assert executed == [small]
+        print("[ok] Changed arguments required a new approval and preserved the original")
+
         assert await invoke("post_journal", large) == "Journal posted"
         assert executed == [small, large]
-        again = await invoke("post_journal", large)
+        # Exercise wrap_tool_call through the synchronous agent API.
+        again = await invoke("post_journal", large, sync=True)
         assert "waiting for approval" in again and rid not in again, again
         assert executed == [small, large]
-        print("[ok] Human approval released one identical call and could not be reused")
+        print("[ok] Human approval released one call and the sync retry was held again")
 
     blocked = await invoke("post_journal", small)
     assert "could not be reached" in blocked, blocked
