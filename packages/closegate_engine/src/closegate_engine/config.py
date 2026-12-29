@@ -341,3 +341,41 @@ class EngineSettings(BaseSettings):
 
 def load_settings() -> EngineSettings:
     return EngineSettings()
+
+
+class AccessReviewSettings(BaseSettings):
+    """Periodic access review settings (#80), read on every gated write.
+
+    Separate from :class:`EngineSettings` so the write path reads two values
+    without re-resolving paths and policy files. Same ``CLOSEGATE_`` prefix and
+    ``.env`` file.
+
+    ``access_review_interval_days``: how long an attestation stays current. An
+    identity that has never been reviewed is due one interval after it was
+    registered. Set via ``CLOSEGATE_ACCESS_REVIEW_INTERVAL_DAYS`` (default 90).
+
+    ``access_review_enforcement``: what happens to a stale identity, or one whose
+    latest review revoked it and that was resumed without a new ``keep``:
+
+    * ``flag`` (default): its writes proceed; ``closegate-engine access-review
+      report`` lists it as stale or revoked (``--fail-on-stale`` exits non-zero).
+    * ``refuse``: fail closed. The engine refuses its state changes with reason
+      ``ACCESS_REVIEW_LAPSED`` and a ``POLICY_VIOLATION`` audit row, until a
+      different human attests ``keep``.
+
+    A ``revoke`` decision always suspends the identity, whatever this says.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="CLOSEGATE_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    access_review_interval_days: int = Field(default=90, ge=1)
+    access_review_enforcement: Literal["flag", "refuse"] = "flag"
+
+
+def load_access_review_settings() -> AccessReviewSettings:
+    return AccessReviewSettings()

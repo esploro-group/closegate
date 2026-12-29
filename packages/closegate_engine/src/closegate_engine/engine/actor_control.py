@@ -139,6 +139,10 @@ def actor_tx(
     atomic with respect to a concurrent suspend. If the actor is suspended, the
     refusal row is committed and :class:`ActorSuspended` is raised before the
     body runs.
+
+    With ``CLOSEGATE_ACCESS_REVIEW_ENFORCEMENT=refuse`` an actor whose access
+    review is stale or revoked is refused the same way, with
+    :class:`~closegate_engine.domain.errors.AccessReviewLapsed` (#80).
     """
     dbmod.migrate_actor_status(cx)
     cx.execute("BEGIN IMMEDIATE")
@@ -152,6 +156,10 @@ def actor_tx(
             entry_id=entry_id,
             session_id=session_id,
         )
+        if refusal is None:
+            from closegate_engine.engine.access_review import refuse_if_review_lapsed
+
+            refusal = refuse_if_review_lapsed(cx, actor_id, action=action, session_id=session_id)
     except Exception:
         cx.execute("ROLLBACK")
         raise
@@ -164,6 +172,18 @@ def actor_tx(
     except Exception:
         cx.execute("ROLLBACK")
         raise
+
+
+def _review_lapsed(cx: sqlite3.Connection, actor_id: str) -> bool:
+    """True when access reviews are enforced and ``actor_id``'s review lapsed (#80)."""
+    from closegate_engine.config import load_access_review_settings
+    from closegate_engine.engine.access_review import ReviewState, review_state_of
+
+    settings = load_access_review_settings()
+    if settings.access_review_enforcement != "refuse":
+        return False
+    state = review_state_of(cx, actor_id, settings=settings)
+    return state is not None and state != ReviewState.CURRENT
 
 
 def refuse_suspended_caller(
@@ -180,7 +200,8 @@ def refuse_suspended_caller(
     It does not replace the check inside the write transaction: an actor
     suspended after this returns ``None`` is still refused there. Returns the
     error (its refusal row already committed) or ``None`` when ``actor_id`` is
-    missing, unknown or active.
+    missing, unknown or active. With access reviews enforced (#80), an actor
+    whose review lapsed is refused here too.
     """
     if not actor_id:
         return None
@@ -188,7 +209,9 @@ def refuse_suspended_caller(
     try:
         dbmod.migrate_actor_status(cx)
         record = ActorRepo.get_record(cx, actor_id)
-        if record is None or not record.is_suspended:
+        if record is None:
+            return None
+        if not record.is_suspended and not _review_lapsed(cx, actor_id):
             return None
         try:
             with actor_tx(cx, actor_id, action=action):

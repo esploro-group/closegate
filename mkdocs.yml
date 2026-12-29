@@ -226,6 +226,7 @@ nav:
     - Where data comes from: concepts/where-data-comes-from.md
     - Segregation of duties: concepts/segregation-of-duties.md
     - Suspending an agent: concepts/agent-kill-switch.md
+    - Periodic access reviews: concepts/access-reviews.md
     - Materiality: concepts/materiality.md
     - Audit trail: concepts/audit-trail.md
     - HITL approvals: concepts/hitl-approvals.md

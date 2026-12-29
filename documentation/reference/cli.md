@@ -32,6 +32,8 @@ The engine owns the book of record (`data/recon.db`) and the MCP server.
 | `actor suspend <id> --by human:... --reason "..."` | Suspend an actor: the engine refuses every state change it attempts until it is resumed. `--by` defaults to `CLOSEGATE_ACTOR_ID`. See [Suspending an agent](../concepts/agent-kill-switch.md). |
 | `actor resume <id> --by human:... --reason "..."` | Resume a suspended actor. The operator must be a human other than the suspended actor. |
 | `actor list [--suspended] [--json]` | List actors with their status, and who suspended them, when and why. |
+| `access-review report [--stale] [--json] [--fail-on-stale]` | Inventory every identity: status, activity, effective permissions and review state (`current`, `stale`, `revoked`). `--fail-on-stale` exits 2 if any identity needs review. See [Periodic access reviews](../concepts/access-reviews.md). |
+| `access-review attest --keep <id> --revoke <id> --reviewer human:... --note "..."` | Attest identities' access (both options repeatable). The reviewer must be a human not among the identities reviewed; `--reviewer` defaults to `CLOSEGATE_ACTOR_ID`. Writes one `ACCESS_REVIEW_ATTESTED` audit row per identity; `--revoke` also suspends. |
 | `mcp inspect` | List the registered tools (with tier and hints), prompts and resources. |
 | `ap seed` / `ap status` / `ap match-all` | AP three-way match workflow (alpha): load data, KPIs, run the matcher. |
 | `sweeper aged-exception` / `sweeper recovery` | Run a background sweeper once. |

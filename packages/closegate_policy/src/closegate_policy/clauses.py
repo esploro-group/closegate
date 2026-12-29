@@ -45,6 +45,7 @@ class PolicyReason(str, Enum):
     ENGINE_LLM_DISAGREE_HOLD = "ENGINE_LLM_DISAGREE_HOLD"
     MISSING_RATIONALE = "MISSING_RATIONALE"
     ACTOR_SUSPENDED = "ACTOR_SUSPENDED"
+    ACCESS_REVIEW_LAPSED = "ACCESS_REVIEW_LAPSED"
 
 
 class PolicyClause(BaseModel):
@@ -166,6 +167,19 @@ ACTOR_SUSPENDED_CLAUSE = PolicyClause(
     rule_source="system",
 )
 
+#: Clause for periodic access reviews (issue #80). Only applies when the
+#: deployment sets ``CLOSEGATE_ACCESS_REVIEW_ENFORCEMENT=refuse``. Enforced in
+#: ``closegate_engine.engine.access_review``.
+ACCESS_REVIEW_LAPSED_CLAUSE = PolicyClause(
+    reason=PolicyReason.ACCESS_REVIEW_LAPSED,
+    rule_text=(
+        "Access reviews are enforced. The engine refuses every state change by an "
+        "actor whose access was not attested within the review interval, or whose "
+        "last review revoked it, until a different human attests to keep it."
+    ),
+    rule_source="system",
+)
+
 
 def common_clauses(
     override_policy: str, source: str, *, override_source: str | None = None
@@ -205,6 +219,7 @@ def common_clauses(
             rule_source=_PDF_OVERRIDE_LOGGING_SOURCE,
         ),
         PolicyReason.ACTOR_SUSPENDED: ACTOR_SUSPENDED_CLAUSE,
+        PolicyReason.ACCESS_REVIEW_LAPSED: ACCESS_REVIEW_LAPSED_CLAUSE,
     }
 
 

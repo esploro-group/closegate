@@ -6,6 +6,18 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Periodic access reviews** (part of #80). `closegate-engine access-review report` lists every
+  registered identity with its status, audit-log activity (including never-used ids), effective
+  permissions and review state (`current`, `stale`, `revoked`); `--fail-on-stale` exits 2 for a
+  scheduled check. `access-review attest --keep <id> --revoke <id> --reviewer human:... --note ...`
+  records a review: one `ACCESS_REVIEW_ATTESTED` audit row per identity with the reviewer, time,
+  decision and the permissions attested, all in one transaction. The reviewer must be an active
+  human and cannot attest their own access. `revoke` suspends the identity through the kill
+  switch. An identity is stale `CLOSEGATE_ACCESS_REVIEW_INTERVAL_DAYS` (default 90) after its
+  latest `keep`, or after registration if never reviewed. `CLOSEGATE_ACCESS_REVIEW_ENFORCEMENT`
+  is `flag` (default, report only) or `refuse` (fail closed: writes by a stale or revoked
+  identity are refused with reason `ACCESS_REVIEW_LAPSED` and a `POLICY_VIOLATION` row). See
+  [Periodic access reviews](documentation/concepts/access-reviews.md).
 - **LangChain tool-call gate** (`templates/langgraph-recon`): `ClosegateToolGateMiddleware` sends each matching tool call of a LangChain v1 agent to `POST /gate/tool-call` and maps allow, deny and human approval onto the call, failing closed (#125)
 - **Pydantic AI tool-call gate** (`closegate_engine.toolgate_pydantic_ai`): `ClosegateToolGateToolset`, a Pydantic AI `WrapperToolset` that sends each matching tool call to `POST /gate/tool-call`, runs it on allow, refuses it on deny, and maps human approval onto Pydantic AI's deferred `ApprovalRequired` flow, failing closed (optional `pydantic-ai` extra) (#136)
 - **CrewAI tool-call gate** (`examples/crewai`): `ClosegateToolGate` registers CrewAI before and after tool-call hooks that send each matching call to `POST /gate/tool-call` and map allow, deny and human approval onto it, failing closed and showing the agent closegate's reason

@@ -60,6 +60,25 @@ class ActorSuspended(PolicyViolation):
         self.audit_id = audit_id
 
 
+class AccessReviewLapsed(ActorSuspended):
+    """The engine refused a state change because the actor's access review lapsed (#80).
+
+    Raised only when ``CLOSEGATE_ACCESS_REVIEW_ENFORCEMENT=refuse``. A subclass of
+    :class:`ActorSuspended` so every transport that already turns a kill-switch
+    refusal into a ``policy_violation`` envelope handles it the same way;
+    ``reason`` is ``ACCESS_REVIEW_LAPSED``. ``review_state`` is ``stale`` or
+    ``revoked``.
+    """
+
+    def __init__(self, *args, review_state: str = "", **kwargs):
+        super().__init__(*args, **kwargs)
+        self.review_state = review_state
+
+
+class AccessReviewError(ReconError):
+    """An invalid access-review attestation (self-review, wrong reviewer, unknown actor)."""
+
+
 class ActorControlError(ReconError):
     """An invalid suspend or resume request (wrong operator, wrong state, no reason)."""
 

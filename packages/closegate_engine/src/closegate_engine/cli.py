@@ -9,6 +9,7 @@ Subcommands (Phase 0 scope):
   validate     Pre-flight: schema applied, seed sha256s, spec parses, triggers fire
   policy       Print parsed MatchingSpec
   audit verify  Check the append-only triggers and the audit hash chain (read-only)
+  access-review report|attest  Periodic access reviews (#80)
 
 Subcommands populated in later phases:
   recon run    service.run_recon_pass()
@@ -73,6 +74,13 @@ actor_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(actor_app, name="actor")
+
+access_review_app = typer.Typer(
+    name="access-review",
+    help="Periodic access reviews: inventory identities, attest keep or revoke.",
+    no_args_is_help=True,
+)
+app.add_typer(access_review_app, name="access-review")
 
 
 _RECON_POLICY_BLOCK = """\
@@ -1232,10 +1240,16 @@ def recon_run() -> None:
     spec = _operator_spec(settings)
     service = ReconciliationService(settings, spec)
     actor = Actor(id="engine:v1", kind=ActorKind.ENGINE, display_name="Reconciliation Engine v1")
-    from closegate_engine.domain.errors import ActorSuspended
+    from closegate_engine.domain.errors import AccessReviewLapsed, ActorSuspended
 
     try:
         result = service.run_recon_pass(actor)
+    except AccessReviewLapsed as exc:
+        console.print(
+            f"[red]✗[/red] {actor.id}'s access review is {exc.review_state}; a human must "
+            "attest it with `access-review attest --keep`."
+        )
+        raise typer.Exit(code=1) from exc
     except ActorSuspended as exc:
         console.print(f"[red]✗[/red] {actor.id} is suspended; resume it with `actor resume`.")
         raise typer.Exit(code=1) from exc
@@ -1638,6 +1652,101 @@ def actor_list(
             r.suspension_reason or "",
         )
     console.print(table)
+
+
+# ---------------------------------------------------------------------------
+# access-review: periodic access reviews (#80)
+# ---------------------------------------------------------------------------
+
+
+@access_review_app.command("report")
+def access_review_report(
+    stale: bool = typer.Option(
+        False, "--stale", help="Only identities that need review (stale or revoked)."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Print JSON."),
+    fail_on_stale: bool = typer.Option(
+        False, "--fail-on-stale", help="Exit 2 if any identity needs review (for cron or CI)."
+    ),
+) -> None:
+    """Inventory every identity: status, activity, effective permissions, review state.
+
+    An identity is stale one review interval (CLOSEGATE_ACCESS_REVIEW_INTERVAL_DAYS,
+    default 90) after its latest keep, or after it was registered if it was
+    never reviewed. Read-only: writes no audit row.
+    """
+    from closegate_engine.engine.access_review import inventory
+
+    settings = load_settings()
+    with closing(dbmod.connect(settings.db_path)) as cx:
+        dbmod.apply_schema(cx)
+        rows = inventory(cx)
+    flagged = [r for r in rows if r.needs_review]
+    if stale:
+        rows = flagged
+    if json_output:
+        typer.echo(json.dumps([r.model_dump(mode="json") for r in rows], indent=2))
+    else:
+        table = Table()
+        for col in ("actor", "kind", "status", "events", "last seen", "review", "due", "by"):
+            table.add_column(col)
+        for r in rows:
+            table.add_row(
+                r.id,
+                r.kind.value,
+                r.status.value,
+                str(r.event_count),
+                r.last_seen or "never",
+                r.review_state.value,
+                r.review_due_at or "",
+                r.last_reviewed_by or "",
+            )
+        console.print(table)
+    if fail_on_stale and flagged:
+        raise typer.Exit(code=2)
+
+
+@access_review_app.command("attest")
+def access_review_attest(
+    keep: list[str] = typer.Option(
+        [], "--keep", help="Identity whose access stays (repeatable), e.g. llm:recon-agent."
+    ),
+    revoke: list[str] = typer.Option(
+        [], "--revoke", help="Identity whose access is revoked and suspended (repeatable)."
+    ),
+    reviewer: str = typer.Option(
+        ...,
+        "--reviewer",
+        envvar="CLOSEGATE_ACTOR_ID",
+        help="The human reviewer, e.g. human:controller (default: $CLOSEGATE_ACTOR_ID).",
+    ),
+    note: str = typer.Option(..., "--note", help="What was checked (ticket, evidence)."),
+) -> None:
+    """Attest identities' access: keep or revoke. Needs a human who is not among them.
+
+    Writes one ACCESS_REVIEW_ATTESTED audit row per identity, in one
+    transaction. Revoke also suspends the identity (ACTOR_SUSPENDED row).
+    """
+    from closegate_engine.domain.errors import AccessReviewError
+    from closegate_engine.engine.access_review import Decision, attest
+
+    overlap = set(keep) & set(revoke)
+    if overlap:
+        console.print(f"[red]✗[/red] both keep and revoke given for: {', '.join(sorted(overlap))}")
+        raise typer.Exit(code=1)
+    decisions = {a: Decision.KEEP for a in keep} | {a: Decision.REVOKE for a in revoke}
+    settings = load_settings()
+    with closing(dbmod.connect(settings.db_path)) as cx:
+        dbmod.apply_schema(cx)
+        try:
+            audit_ids = attest(cx, decisions, reviewer=reviewer, note=note)
+        except AccessReviewError as exc:
+            console.print(f"[red]✗[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+    for (actor_id, decision), audit_id in zip(decisions.items(), audit_ids, strict=True):
+        console.print(
+            f"[green]✓[/green] {actor_id}: {decision.value} by {reviewer} (audit row {audit_id})."
+        )
 
 
 if __name__ == "__main__":
