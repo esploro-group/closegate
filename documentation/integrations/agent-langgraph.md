@@ -32,3 +32,58 @@ uv run --project templates/langgraph-recon python templates/langgraph-recon/smok
 
 This template replaces an earlier version that launched the server with
 `uvx closegate-engine`, which can't be installed from PyPI yet.
+
+## Gate your agent's own tools
+
+If your agent calls a ledger function such as `post_journal`, use
+`ClosegateToolGateMiddleware` to check the call before the function runs.
+The middleware lives in `templates/langgraph-recon/tool_gate.py`. LangChain
+stays in the template's dependencies.
+
+For a local demo, start the HTTP gate from the repository root in a separate
+terminal. Use a temporary database and the example ledger rules.
+
+```bash
+export CLOSEGATE_DB_PATH="$(mktemp -d)/gate.db"
+export CLOSEGATE_TOOL_GATE_MAP="$PWD/examples/harness-hook/tool-gate.yaml"
+uv run --frozen closegate-engine mcp serve --transport http --host 127.0.0.1 --port 8001
+```
+
+In the template, use your chat model and a LangChain tool named `post_journal`
+that accepts `lines` and `memo`. If the server requires a bearer token, set
+`CLOSEGATE_MCP_AUTH_TOKEN` in the agent's environment too.
+
+```python
+import os
+
+from langchain.agents import create_agent
+from tool_gate import ClosegateToolGateMiddleware
+
+gate = ClosegateToolGateMiddleware(
+    gate_url="http://127.0.0.1:8001",
+    actor_id="llm:langgraph-demo",
+    token=os.getenv("CLOSEGATE_MCP_AUTH_TOKEN"),
+    timeout=10.0,
+    tools=["post_journal"],
+    name_prefix="mcp__ledger__",
+)
+agent = create_agent(model, tools=[post_journal], middleware=[gate])
+```
+
+Set the `llm:` identity in your application. The model cannot supply it as a
+tool argument. The middleware matches names or a regular expression before
+adding the prefix. Here it sends `mcp__ledger__post_journal` to
+`POST /gate/tool-call` with `harness="langchain"`. Other tools run without
+contacting the gate. Omit `tools` to check every tool.
+
+- **Allow** runs the tool.
+- **Deny** returns a `ToolMessage` with the rule text, rule source and audit row ID.
+- **Waiting for approval** returns a `ToolMessage` with the request ID and
+  approval command. A human reviews the request and runs the command against
+  the same database outside the agent. The same actor can retry the identical
+  call once per approval.
+- **Gate unavailable** blocks the call and returns a separate message. HTTP
+  errors and unknown decisions also block execution.
+
+The keyless smoke test above runs this flow with a scripted model, an
+in-memory ledger tool and a temporary gate on loopback.

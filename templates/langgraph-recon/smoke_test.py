@@ -5,6 +5,8 @@ Runs the template's real graph (``create_agent`` + ``HumanInTheLoopMiddleware``
 ``langchain-mcp-adapters``. Only the chat model is replaced, by a scripted
 fake that emits fixed tool calls, so no API key is needed.
 
+Also gate two agent-owned tools against a local HTTP server and a fresh database.
+
 Run::
 
     uv run --project templates/langgraph-recon python templates/langgraph-recon/smoke_test.py
@@ -14,18 +16,37 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import secrets
+import signal
+import socket
+import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
+from contextlib import closing, contextmanager
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
+from unittest.mock import patch
 
+from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.tools import tool
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import main  # noqa: E402
-from closegate_local import CORE_TOOLS, find_forced_human_match, prepare_demo_db  # noqa: E402
+from closegate_local import (  # noqa: E402
+    CORE_TOOLS,
+    REPO_ROOT,
+    find_forced_human_match,
+    prepare_demo_db,
+    server_env,
+)
+from tool_gate import ClosegateToolGateMiddleware  # noqa: E402
 
 
 class ScriptedChatModel(GenericFakeChatModel):
@@ -42,8 +63,147 @@ def tool_json(msg: ToolMessage) -> dict:
     return json.loads(content)
 
 
+GATE_EXAMPLE = REPO_ROOT / "examples" / "harness-hook"
+ENGINE = ["uv", "run", "--frozen", "--directory", str(REPO_ROOT), "closegate-engine"]
+
+
+@contextmanager
+def running_gate(env: dict[str, str]):
+    """Run the real HTTP gate on loopback, including its uv launcher in cleanup."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    cmd = [
+        *ENGINE,
+        "mcp",
+        "serve",
+        "--transport",
+        "http",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+    ]
+    proc = subprocess.Popen(cmd, env=env, start_new_session=os.name != "nt")
+    try:
+        for _ in range(60):
+            if proc.poll() is not None:
+                raise RuntimeError(f"Gate exited during startup ({proc.returncode})")
+            try:
+                with closing(HTTPConnection("127.0.0.1", port, timeout=1)) as client:
+                    client.request("GET", "/healthz")
+                    if client.getresponse().status == 200:
+                        break
+            except (OSError, HTTPException):
+                pass
+            time.sleep(0.5)
+        else:
+            raise RuntimeError("Timed out waiting for the local gate")
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        if proc.poll() is None:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], check=True)
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=10)
+
+
+async def check_tool_gate(db: Path) -> None:
+    """Run two agent-owned tools with the same gate map as the harness hook."""
+    executed = []
+
+    @tool
+    def post_journal(lines: list[dict], memo: str) -> str:
+        """Record a journal in the fake ledger."""
+        executed.append({"lines": lines, "memo": memo})
+        return "Journal posted"
+
+    @tool
+    def local_status() -> str:
+        """Check the local demo without accessing the ledger."""
+        return "Ready"
+
+    def journal(size: str) -> dict:
+        path = GATE_EXAMPLE / "payloads" / f"journal-{size}.json"
+        return json.loads(path.read_text(encoding="utf-8"))["tool_input"]
+
+    async def invoke(name: str, args: dict) -> str:
+        call = {"id": "call-1", "name": name, "args": args}
+        model = ScriptedChatModel(
+            messages=iter([AIMessage("", tool_calls=[call]), AIMessage("Done")])
+        )
+        agent = create_agent(model, tools=[post_journal, local_status], middleware=[gate])
+        result = await agent.ainvoke({"messages": [("user", "Run the demo tool")]})
+        (reply,) = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+        assert reply.tool_call_id == call["id"]
+        return str(reply.content)
+
+    small, large = journal("small"), journal("large")
+    actor = "llm:langgraph-demo"
+    env = server_env(actor, db)
+    env["CLOSEGATE_TOOL_GATE_MAP"] = str(GATE_EXAMPLE / "tool-gate.yaml")
+    env["CLOSEGATE_MCP_AUTH_TOKEN"] = secrets.token_hex(16)
+    with running_gate(env) as url:
+        gate = ClosegateToolGateMiddleware(
+            gate_url=url,
+            actor_id=actor,
+            token=env["CLOSEGATE_MCP_AUTH_TOKEN"],
+            tools=["post_journal"],
+            name_prefix="mcp__ledger__",
+        )
+        assert await invoke("post_journal", small) == "Journal posted"
+        assert executed == [small]
+        with closing(sqlite3.connect(db)) as cx:
+            kind, payload = cx.execute(
+                "SELECT event_type, payload_json FROM audit_events WHERE actor_id = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (actor,),
+            ).fetchone()
+        assert kind == "TOOL_CALL_ALLOWED", kind
+        audit = json.loads(payload)
+        assert audit["tool_name"] == "mcp__ledger__post_journal", audit
+        assert audit["harness"] == "langchain", audit
+        print("[ok] Small journal ran and was audited as TOOL_CALL_ALLOWED")
+
+        held = await invoke("post_journal", large)
+        assert executed == [small]
+        assert "waiting for approval" in held, held
+        (pending,) = json.loads(
+            subprocess.check_output([*ENGINE, "toolgate", "pending", "--json"], env=env)
+        )
+        rid = pending["request_id"]
+        assert f"closegate-engine toolgate approve {rid}" in held, held
+        print(f"[ok] Large journal held for approval ({rid})")
+
+        # Only the test harness acts as the human, outside the agent.
+        subprocess.run(
+            [*ENGINE, "toolgate", "approve", rid, "--rationale", "Checked demo invoice INV-7781"],
+            env={**env, "CLOSEGATE_ACTOR_ID": "human:controller"},
+            check=True,
+        )
+        assert await invoke("post_journal", large) == "Journal posted"
+        assert executed == [small, large]
+        again = await invoke("post_journal", large)
+        assert "waiting for approval" in again and rid not in again, again
+        assert executed == [small, large]
+        print("[ok] Human approval released one identical call and could not be reused")
+
+    blocked = await invoke("post_journal", small)
+    assert "could not be reached" in blocked, blocked
+    assert executed == [small, large]
+    print("[ok] Protected tool blocked when gate is unavailable")
+
+    with patch.object(gate, "_ask_gate") as ask:
+        assert await invoke("local_status", {}) == "Ready"
+        ask.assert_not_called()
+    print("[ok] Unmatched tool ran without contacting the gate")
+
+
 async def main_async() -> int:
     with tempfile.TemporaryDirectory(prefix="closegate-smoke-langgraph-") as tmp:
+        await check_tool_gate(Path(tmp) / "gate.db")
+
         db_path = prepare_demo_db(Path(tmp) / "recon.db")
         forced = find_forced_human_match(db_path)
 
