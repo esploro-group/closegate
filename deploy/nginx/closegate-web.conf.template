@@ -1,0 +1,42 @@
+# closegate-web server block. Rendered at container start by the nginx image
+# entrypoint (envsubst) into /tmp/closegate-web.conf. Only variables matching
+# NGINX_ENVSUBST_FILTER (CLOSEGATE_*, VITE_*, NGINX_*) are substituted, so the
+# nginx $variables below are left alone.
+
+server {
+    listen       ${CLOSEGATE_WEB_PORT};
+    server_name  _;
+
+    root   /usr/share/nginx/html;
+    index  index.html;
+
+    # Liveness probe for the container HEALTHCHECK and compose.
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # /api/* goes to the agent with the /api prefix stripped, matching the
+    # Vite dev server proxy in web/vite.config.ts. The upstream is resolved
+    # per request through the container's resolver, so nginx starts even
+    # before the agent is reachable and follows the agent across restarts.
+    location /api/ {
+        resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;
+        set $closegate_agent http://${VITE_AGENT_HOST}:${VITE_AGENT_PORT};
+        rewrite ^/api/(.*)$ /$1 break;
+        proxy_pass $closegate_agent;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # /api/chat/stream is server-sent events: pass bytes through as the
+        # agent writes them.
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

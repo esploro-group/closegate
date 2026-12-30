@@ -7,7 +7,8 @@ for adopters who want to host closegate themselves.
 | File | Purpose |
 |---|---|
 | `Dockerfile` | Multi-stage build that produces four images (`engine` / `agent` / `web` / `demo`). The single-image `SERVICE` env branch is preserved for backward compat. |
-| `entrypoint.sh` | Container entrypoint installed at `/usr/local/bin/closegate-entrypoint`. Owns the per-service launch + auto-seed logic. |
+| `entrypoint.sh` | Container entrypoint installed at `/usr/local/bin/closegate-entrypoint`. Owns the per-service launch + auto-seed logic for the Python images. |
+| `nginx/` | nginx config for the `web` image: serves the built UI and proxies `/api/*` to the agent. |
 | `fly.toml` | fly.io deployment config for the consolidated `demo` mode (one container, three processes). Edit `app = "closegate-demo-CHANGEME"` before deploying. |
 
 The primary deployment path is `docker compose` at the repo root.
@@ -22,7 +23,7 @@ on every `v*` git tag:
 |---|---|---|
 | `ghcr.io/esploro-group/closegate-engine` | `0.1.0`, `0.1`, `latest` | MCP server. The canonical artifact referenced in `mcp/server.json`. Drop into Claude Desktop / Cursor / OpenAI Apps SDK via `docker run`. |
 | `ghcr.io/esploro-group/closegate-agent`  | `0.1.0`, `0.1`, `latest` | FastAPI agent loop + HITL approval API + OIDC SSO. |
-| `ghcr.io/esploro-group/closegate-web`    | `0.1.0`, `0.1`, `latest` | Built Vue workspace, served via `vite preview`. Proxies `/api/*` to the agent container. |
+| `ghcr.io/esploro-group/closegate-web`    | `0.1.0`, `0.1`, `latest` | Built Vue workspace, served by unprivileged nginx. Proxies `/api/*` to the agent container. |
 | `ghcr.io/esploro-group/closegate-demo`   | `0.1.0`, `0.1`, `latest` | All three in one container — fly.io / Render / Railway one-click. |
 
 > **Not published yet.** No release tag has run this workflow, so none of these
@@ -74,6 +75,68 @@ To switch to live LLM calls (instead of the canned-response demo):
 CLOSEGATE_LIVE_LLM=1
 ANTHROPIC_API_KEY=sk-ant-...
 ```
+
+## Running hardened
+
+The `engine`, `agent` and `web` images are built to run under a restricted
+security context, and `docker compose up` applies it to every service.
+
+| Setting | Value |
+|---|---|
+| User | `closegate`, UID `10001`, GID `10001` (set by `USER` in each image) |
+| Root filesystem | read-only |
+| Writable paths | `/data` (engine + agent: the SQLite databases) and `/tmp` (all three: a tmpfs) |
+| Capabilities | all dropped |
+| Privilege escalation | off (`no-new-privileges`) |
+| Ports | 8001 (engine), 8000 (agent), 5173 (web), all above 1024 so no bind capability is needed |
+
+Base images (`python`, `node`, `nginx-unprivileged`) and the uv binary are
+pinned by tag and digest in `deploy/Dockerfile`, and the oauth2-proxy image in
+`docker-compose.proxy.yml` is pinned the same way. To move to a newer base,
+look up the digest with `docker buildx imagetools inspect <image>:<tag>` and
+update the tag and digest together.
+
+With plain `docker run`:
+
+```sh
+docker build -t closegate-engine -f deploy/Dockerfile --target engine .
+docker run --rm --read-only --tmpfs /tmp --cap-drop ALL \
+  --security-opt no-new-privileges:true \
+  -v closegate-data:/data -p 127.0.0.1:8001:8001 closegate-engine
+```
+
+On Kubernetes, the matching container security context is:
+
+```yaml
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+# plus, at pod level, fsGroup: 10001 so the /data volume is writable,
+# and an emptyDir mounted at /tmp.
+```
+
+The `web` image renders its nginx config into `/tmp` at start, so `/tmp` must
+be writable there too. It reads `VITE_AGENT_HOST` and `VITE_AGENT_PORT` to
+find the agent and answers `/healthz` itself.
+
+**Upgrading an existing volume.** Images before this change ran as root, so a
+`closegate-data` volume they created is owned by root and the non-root engine
+cannot write to it. Hand it to UID 10001 once (this one command runs as root
+on purpose):
+
+```sh
+docker run --rm --user 0 -v closegate-data:/data --entrypoint chown \
+  closegate-engine:local -R 10001:10001 /data
+```
+
+The `demo` image is the exception: it still runs as root with a writable
+`/app`, because `make demo` writes into the checkout and runs the Vite dev
+server. Use it only for throwaway demos.
 
 ## Quickstart: single-image (fly.io / Render / Railway)
 

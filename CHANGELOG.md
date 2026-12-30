@@ -207,6 +207,19 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Security
 
+- **Hardened container images** (#59). The `engine`, `agent` and `web` images run as the
+  unprivileged user `closegate` (UID/GID 10001), with `/data` owned by it. The `python`,
+  `node` and `nginx-unprivileged` bases are pinned by digest, uv is copied from the pinned
+  `ghcr.io/astral-sh/uv:0.12.5` image instead of an install script piped into a shell, and
+  the oauth2-proxy image in `docker-compose.proxy.yml` is pinned to `v7.15.6` by digest.
+  `deploy/entrypoint.sh` starts every service with `uv run --no-sync`, so start-up never
+  writes to `/app/.venv`. The `web` image now serves the built UI with nginx (proxying
+  `/api/*` to the agent, `/healthz` for probes) instead of `vite preview`; `SERVICE=web` in
+  the Python images now exits with a pointer to the `web` image. `docker compose` builds
+  each service from its own target and runs it with `read_only: true`, a `/tmp` tmpfs,
+  `cap_drop: [ALL]` and `no-new-privileges`. A `closegate-data` volume created by the old
+  root images needs a one-time `chown -R 10001:10001` (see `deploy/README.md`, "Running
+  hardened"). The `demo` image still runs as root.
 - **Workspace actions are attributed to the signed-in user** (#54). The agent service
   used `human:demo-user` as the human actor for every session, so confirm, reject,
   escalate and AP approve reached the gate as the same actor whoever signed in.

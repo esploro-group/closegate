@@ -25,9 +25,9 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       proxy,
     },
-    // `vite preview` serves the built dist/ in production. We re-use the
-    // same proxy config so /api/* still routes to the agent service in
-    // docker-compose / fly.io deploys.
+    // `vite preview` is for checking a build locally only. The container
+    // images serve dist/ with nginx instead (deploy/Dockerfile, web stage,
+    // which mirrors this /api proxy in deploy/nginx/).
     preview: {
       port: 5173,
       proxy,

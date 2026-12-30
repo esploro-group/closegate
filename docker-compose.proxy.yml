@@ -32,9 +32,18 @@ services:
       - "5173"
 
   oauth2-proxy:
-    image: quay.io/oauth2-proxy/oauth2-proxy:latest
+    # Pinned by tag and digest. To update, look up the digest of the new tag:
+    #   docker buildx imagetools inspect quay.io/oauth2-proxy/oauth2-proxy:<tag>
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
     container_name: closegate-oauth2-proxy
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       web:
         condition: service_healthy

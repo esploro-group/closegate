@@ -1,10 +1,15 @@
 # closegate — drop-in self-hosted deployment.
 #
-# Brings up three services from a single shared image:
+# Brings up three services, each built from its own deploy/Dockerfile target:
 #
 #   engine   — the policy gate + MCP server (auto-seeds on first run)
 #   agent    — the FastAPI agent loop + HITL API (publicly exposed)
-#   web      — the Vue workspace UI (publicly exposed; proxies /api → agent)
+#   web      — the Vue workspace UI on nginx (publicly exposed; proxies /api → agent)
+#
+# Every service runs hardened: as UID/GID 10001, with a read-only root
+# filesystem, all Linux capabilities dropped and no-new-privileges set. The
+# only writable paths are the closegate-data volume at /data (engine + agent)
+# and a tmpfs at /tmp. See deploy/README.md, "Running hardened".
 #
 # Usage:
 #   cp .env.example .env             # edit if you want a different pack / LLM key
@@ -19,12 +24,24 @@
 
 name: closegate
 
+# Shared security context, merged into each service below.
+x-hardened: &hardened
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
 services:
   engine:
+    <<: *hardened
     build:
       context: .
       dockerfile: deploy/Dockerfile
-    image: closegate:local
+      target: engine
+    image: closegate-engine:local
     container_name: closegate-engine
     restart: unless-stopped
     environment:
@@ -55,7 +72,12 @@ services:
       retries: 5
 
   agent:
-    image: closegate:local
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      target: agent
+    image: closegate-agent:local
     container_name: closegate-agent
     restart: unless-stopped
     depends_on:
@@ -92,7 +114,12 @@ services:
       retries: 5
 
   web:
-    image: closegate:local
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      target: web
+    image: closegate-web:local
     container_name: closegate-web
     restart: unless-stopped
     depends_on:
@@ -102,15 +129,14 @@ services:
       SERVICE: web
       CLOSEGATE_ENV: ${CLOSEGATE_ENV:-dev}
       CLOSEGATE_WEB_PORT: 5173
-      # Vite preview proxies /api/* — point it at the agent container.
+      # nginx proxies /api/* — point it at the agent container.
       VITE_AGENT_HOST: agent
       VITE_AGENT_PORT: 8000
     ports:
       - "5173:5173"
     healthcheck:
-      # `vite preview` serves the built site immediately; no /healthz endpoint
-      # on the web side, so we probe the index instead.
-      test: ["CMD", "curl", "--fail", "http://127.0.0.1:5173/"]
+      # nginx answers /healthz itself (see deploy/nginx/closegate-web.conf.template).
+      test: ["CMD", "curl", "--fail", "http://127.0.0.1:5173/healthz"]
       interval: 10s
       timeout: 3s
       start_period: 15s

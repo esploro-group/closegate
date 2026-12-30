@@ -5,7 +5,7 @@ name: publish-docker-images
 #
 #   closegate-engine  — MCP server, the canonical artifact in mcp/server.json
 #   closegate-agent   — FastAPI agent loop + HITL API + OIDC
-#   closegate-web     — built Vue workspace, served via vite preview
+#   closegate-web     — built Vue workspace, served by unprivileged nginx
 #   closegate-demo    — all three in one container (fly.io / Render / Railway)
 #
 # Architectures: linux/amd64, linux/arm64 (Apple Silicon dev experience).
