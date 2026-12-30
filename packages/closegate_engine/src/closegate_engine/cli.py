@@ -1690,6 +1690,9 @@ def actor_list(
 
 @access_review_app.command("report")
 def access_review_report(
+    include: list[str] = typer.Option(
+        [], "--include", help="External SYSTEM=FILE inventory (repeatable)."
+    ),
     stale: bool = typer.Option(
         False, "--stale", help="Only identities that need review (stale or revoked)."
     ),
@@ -1704,23 +1707,52 @@ def access_review_report(
     default 90) after its latest keep, or after it was registered if it was
     never reviewed. Read-only: writes no audit row.
     """
-    from closegate_engine.engine.access_review import inventory
+    from rich.markup import escape
+
+    from closegate_engine.domain.errors import AccessReviewError
+    from closegate_engine.engine.access_review import ExternalAccess, external_inventory, inventory
 
     settings = load_settings()
     with closing(dbmod.connect(settings.db_path)) as cx:
         dbmod.apply_schema(cx)
         rows = inventory(cx)
+        if include:
+            try:
+                rows += external_inventory(cx, include)
+            except AccessReviewError as exc:
+                typer.echo(str(exc), err=True)
+                raise typer.Exit(code=1) from exc
     flagged = [r for r in rows if r.needs_review]
     if stale:
         rows = flagged
     if json_output:
-        typer.echo(json.dumps([r.model_dump(mode="json") for r in rows], indent=2))
+        data = [r.model_dump(mode="json") for r in rows]
+        if include:
+            for item in data:
+                item.setdefault("system", "closegate")
+        typer.echo(json.dumps(data, indent=2))
     else:
         table = Table()
+        if include:
+            table.add_column("system")
         for col in ("actor", "kind", "status", "events", "last seen", "review", "due", "by"):
             table.add_column(col)
         for r in rows:
+            if isinstance(r, ExternalAccess):
+                table.add_row(
+                    r.system,
+                    escape(r.id),
+                    escape(r.kind),
+                    "revoked" if r.revoked_at else "active",
+                    "-",
+                    r.last_used_at.isoformat() if r.last_used_at else "never",
+                    r.review_state.value,
+                    r.review_due_at or "",
+                    escape(r.last_reviewed_by or ""),
+                )
+                continue
             table.add_row(
+                *(["closegate"] if include else []),
                 r.id,
                 r.kind.value,
                 r.status.value,
@@ -1737,11 +1769,12 @@ def access_review_report(
 
 @access_review_app.command("attest")
 def access_review_attest(
+    system: str = typer.Option("closegate", "--system", help="External decisions are audit only."),
     keep: list[str] = typer.Option(
         [], "--keep", help="Identity whose access stays (repeatable), e.g. llm:recon-agent."
     ),
     revoke: list[str] = typer.Option(
-        [], "--revoke", help="Identity whose access is revoked and suspended (repeatable)."
+        [], "--revoke", help="Revoke access (suspends local identities only, repeatable)."
     ),
     reviewer: str = typer.Option(
         ...,
@@ -1754,7 +1787,7 @@ def access_review_attest(
     """Attest identities' access: keep or revoke. Needs a human who is not among them.
 
     Writes one ACCESS_REVIEW_ATTESTED audit row per identity, in one
-    transaction. Revoke also suspends the identity (ACTOR_SUSPENDED row).
+    transaction. Revoke suspends local identities only. Apply external changes in the source system.
     """
     from closegate_engine.domain.errors import AccessReviewError
     from closegate_engine.engine.access_review import Decision, attest
@@ -1768,10 +1801,12 @@ def access_review_attest(
     with closing(dbmod.connect(settings.db_path)) as cx:
         dbmod.apply_schema(cx)
         try:
-            audit_ids = attest(cx, decisions, reviewer=reviewer, note=note)
+            audit_ids = attest(cx, decisions, reviewer=reviewer, note=note, system=system)
         except AccessReviewError as exc:
             console.print(f"[red]✗[/red] {exc}")
             raise typer.Exit(code=1) from exc
+    if system != "closegate":
+        typer.echo(f"Audit only. Apply any access changes in {system}.")
     for (actor_id, decision), audit_id in zip(decisions.items(), audit_ids, strict=True):
         console.print(
             f"[green]✓[/green] {actor_id}: {decision.value} by {reviewer} (audit row {audit_id})."

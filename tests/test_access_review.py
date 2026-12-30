@@ -411,3 +411,93 @@ def test_cli_report_and_attest(seeded_db: EngineSettings, monkeypatch):
         (AGENT.id, "keep"),
         (ENGINE.id, "revoke"),
     ]
+
+
+def test_external_access_review(seeded_db, monkeypatch):
+    from datetime import datetime
+    from pathlib import Path
+
+    from closegate_engine.cli import app
+    from typer.testing import CliRunner
+
+    monkeypatch.setenv("CLOSEGATE_DB_PATH", str(seeded_db.db_path))
+    monkeypatch.setenv("CLOSEGATE_ACCESS_REVIEW_INTERVAL_DAYS", "90")
+    _register(seeded_db, AGENT)
+    fixture = Path(__file__).parent / "fixtures" / "access_inventory.json"
+    runner = CliRunner()
+
+    def run(*args, code=0):
+        result = runner.invoke(app, ["access-review", *args])
+        assert result.exit_code == code, (result.output, result.exception)
+        return result.output
+
+    report = ["report", "--include", f"voicegate={fixture}", "--include", f"other={fixture}"]
+    with fake_now(datetime.fromisoformat("2025-01-03T00:00:00Z")):
+        rows = json.loads(run(*report, "--json"))
+        assert [r["review_state"] for r in rows if r.get("system") == "voicegate"] == [
+            "current",
+            "stale",
+            "revoked",
+        ]
+        assert len(json.loads(run(*report, "--json", "--stale", "--fail-on-stale", code=2))) == 4
+        assert "other" in run(*report)
+        assert any(r["system"] == "closegate" and r["id"] == AGENT.id for r in rows)
+        run("report", "--include", f"closegate={fixture}", code=1)
+        run(*report, "--include", f"other={fixture}", code=1)
+        args = ["attest", "--system", "voicegate", "--reviewer", REVIEWER, "--note", "Q1"]
+        run(*args, "--revoke", "apikey:k1", "--keep", AGENT.id)
+        payload = next(
+            row["payload"]
+            for row in _audit(seeded_db)
+            if row["payload"].get("target_actor") == "apikey:k1"
+        )
+        assert payload["system"] == "voicegate"
+        assert payload["target_actor"] == "apikey:k1"
+        assert payload["decision"] == "revoke"
+        assert payload["reviewer"] == REVIEWER
+        assert payload["reviewed_at"] == gate_now_utc().isoformat()
+        rows = json.loads(run(*report, "--json"))
+        states = {(r["system"], r["id"]): r["review_state"] for r in rows if "system" in r}
+        assert states["voicegate", AGENT.id] == "current"
+        assert states["other", AGENT.id] == "stale"
+        assert states["voicegate", "apikey:k1"] == "revoked"
+        run(*args, "--revoke", AGENT.id)
+        local = _inventory(seeded_db)[AGENT.id]
+        assert local.last_decision is None
+        assert local.status == ActorStatus.ACTIVE
+        assert _audit(seeded_db)[-1]["event_type"] == access_review.EVENT_ATTESTED
+
+
+@pytest.mark.parametrize("bad", ["schema", "created_at", "roles", "duplicate", "json"])
+def test_invalid_inventory_fails_entire_report(seeded_db, monkeypatch, tmp_path, bad):
+    from pathlib import Path
+
+    from closegate_engine.cli import app
+    from typer.testing import CliRunner
+
+    monkeypatch.setenv("CLOSEGATE_DB_PATH", str(seeded_db.db_path))
+    fixture = Path(__file__).parent / "fixtures" / "access_inventory.json"
+    data = json.loads(fixture.read_text())
+    if bad == "schema":
+        data["schema"] = "access-inventory/2"
+    elif bad == "duplicate":
+        data["identities"].append(data["identities"][0])
+    elif bad != "json":
+        data["identities"][1][bad] = "invalid"
+    path = tmp_path / "bad.json"
+    path.write_text("{" if bad == "json" else json.dumps(data))
+    result = CliRunner().invoke(
+        app,
+        [
+            "access-review",
+            "report",
+            "--json",
+            "--include",
+            f"one={fixture}",
+            "--include",
+            f"two={path}",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "bad.json" in result.output
+    assert "apikey:k1" not in result.output

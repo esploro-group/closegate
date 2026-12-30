@@ -125,3 +125,55 @@ review cannot be backdated without breaking the
 
 Code: `packages/closegate_engine/src/closegate_engine/engine/access_review.py`.
 Tests: `tests/test_access_review.py`.
+
+## Review identities from another system
+
+Pass one `--include SYSTEM=FILE` per system. For example, to review Voicegate
+alongside local identities and a second inventory, run
+
+```sh
+closegate-engine access-review report --include voicegate=voicegate.json --include crm=crm.json --json
+```
+
+Use a stable, unique system name (lowercase letters, digits, dots, underscores
+and hyphens, starting with a letter or digit). Mixed reports label local
+identities `closegate`, a reserved name. Without `--include` the report keeps
+its original format.
+
+Each file is a JSON object with this shape. Include every field, use timestamps
+with a time zone and use `null` for unknown last use or an unrevoked identity.
+Never include credentials, key material or hashes.
+
+```json
+{
+  "schema": "access-inventory/1",
+  "identities": [
+    {
+      "id": "apikey:k1",
+      "kind": "service",
+      "tenant": "north",
+      "roles": ["reader"],
+      "created_at": "2026-01-01T00:00:00Z",
+      "last_used_at": null,
+      "revoked_at": null
+    }
+  ]
+}
+```
+
+IDs must be unique within each system, including across tenants. A bad schema,
+malformed entry, duplicate ID or unreadable file stops the whole report.
+The review clock starts at creation or the latest keep for that system and ID.
+Using a key does not reset the clock. A source revocation overrides a keep.
+Both `--stale` and `--fail-on-stale` include external stale and revoked entries.
+
+```sh
+closegate-engine access-review attest --system voicegate --revoke apikey:k1 --reviewer human:controller --note "Q4 review, ticket 42"
+```
+
+An external attestation records the system, ID, reviewer, time, decision and
+note in the local audit log. Check the ID against the report first. Attestation
+does not reread the file or contact the source. A revoke records the decision
+only. Carry it out in the source system (for example, with
+`voicegate-control key revoke`) and export a fresh inventory to confirm it.
+Without `--system`, revoke still suspends the local actor.

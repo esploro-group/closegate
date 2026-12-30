@@ -51,6 +51,11 @@ from closegate_engine.domain.models import (
     ActorStatus,
     AuditEvent,
 )
+from closegate_engine.engine.access_inventory import (
+    ExternalIdentity,
+    read_inventories,
+    validate_system,
+)
 from closegate_engine.store import db as dbmod
 from closegate_engine.store.repos import ActorRepo, AuditRepo
 
@@ -147,10 +152,14 @@ def _parse_ts(value: str | None) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
-def _latest_reviews(cx: sqlite3.Connection, actor_id: str | None = None) -> dict[str, dict]:
+def _latest_reviews(
+    cx: sqlite3.Connection, actor_id: str | None = None, *, system: str = "closegate"
+) -> dict[str, dict]:
     """The latest ``ACCESS_REVIEW_ATTESTED`` payload per target identity."""
     sql = "SELECT payload_json FROM audit_events WHERE event_type=?"
-    params: tuple = (EVENT_ATTESTED,)
+    # Historical rows predate external inventories and belong to closegate.
+    sql += " AND COALESCE(json_extract(payload_json, '$.system'), 'closegate')=?"
+    params: tuple = (EVENT_ATTESTED, system)
     if actor_id is not None:
         sql += " AND json_extract(payload_json, '$.target_actor')=?"
         params += (actor_id,)
@@ -164,11 +173,11 @@ def _latest_reviews(cx: sqlite3.Connection, actor_id: str | None = None) -> dict
 
 
 def _review_state(
-    record: ActorRecord, review: dict | None, *, now: datetime, interval: timedelta
+    created_at: str | None, review: dict | None, *, now: datetime, interval: timedelta
 ) -> tuple[ReviewState, datetime | None]:
     if review is not None and review.get("decision") == Decision.REVOKE.value:
         return ReviewState.REVOKED, None
-    baseline = _parse_ts(review.get("reviewed_at")) if review else _parse_ts(record.created_at)
+    baseline = _parse_ts(review.get("reviewed_at")) if review else _parse_ts(created_at)
     if baseline is None:
         return ReviewState.STALE, None  # no usable date: fail towards review
     due = baseline + interval
@@ -183,7 +192,7 @@ def _identity(
     now: datetime,
     interval: timedelta,
 ) -> IdentityAccess:
-    state, due = _review_state(record, review, now=now, interval=interval)
+    state, due = _review_state(record.created_at, review, now=now, interval=interval)
     perms, limits = effective_permissions(record)
     count, first, last = activity
     return IdentityAccess(
@@ -241,12 +250,53 @@ def review_state_of(
         return None
     review = _latest_reviews(cx, actor_id).get(actor_id)
     state, _ = _review_state(
-        record,
+        record.created_at,
         review,
         now=gate_now_utc(),
         interval=timedelta(days=settings.access_review_interval_days),
     )
     return state
+
+
+class ExternalAccess(ExternalIdentity):
+    system: str
+    review_state: ReviewState
+    review_due_at: str | None
+    last_review_at: str | None
+    last_reviewed_by: str | None
+    last_decision: Decision | None
+
+    @property
+    def needs_review(self) -> bool:
+        return self.review_state != ReviewState.CURRENT
+
+
+def external_inventory(cx: sqlite3.Connection, includes: list[str]) -> list[ExternalAccess]:
+    """Apply the local review interval independently to each source."""
+    interval = timedelta(days=load_access_review_settings().access_review_interval_days)
+    now = gate_now_utc()
+    rows = []
+    for system, entries in read_inventories(includes).items():
+        reviews = _latest_reviews(cx, system=system)
+        for entry in entries:
+            review = reviews.get(entry.id)
+            state, due = _review_state(
+                entry.created_at.isoformat(), review, now=now, interval=interval
+            )
+            if entry.revoked_at is not None:
+                state, due = ReviewState.REVOKED, None
+            rows.append(
+                ExternalAccess(
+                    **entry.model_dump(),
+                    system=system,
+                    review_state=state,
+                    review_due_at=due.isoformat() if due else None,
+                    last_review_at=review["reviewed_at"] if review else None,
+                    last_reviewed_by=review["reviewer"] if review else None,
+                    last_decision=Decision(review["decision"]) if review else None,
+                )
+            )
+    return rows
 
 
 def _kind_for(actor_id: str) -> ActorKind:
@@ -264,6 +314,7 @@ def attest(
     *,
     reviewer: str,
     note: str,
+    system: str = "closegate",
     settings: AccessReviewSettings | None = None,
 ) -> list[int]:
     """Record ``reviewer``'s decision for each identity in ``decisions``.
@@ -273,16 +324,17 @@ def attest(
     ``ACCESS_REVIEW_ATTESTED`` row (``actor_id`` = the reviewer) whose payload
     records the reviewer, the time, the decision, the note, the effective
     permissions attested and the previous review. A ``revoke`` of an active
-    identity also suspends it and writes an ``ACTOR_SUSPENDED`` row.
+    local identity also suspends it and writes an ``ACTOR_SUSPENDED`` row.
 
     Refused with :class:`AccessReviewError` when the reviewer is not a
     ``human:`` actor, is suspended, appears among the identities reviewed
-    (no self-review), when an identity is not registered, or when ``note`` is
+    (no self-review), when a local identity is not registered, or when ``note`` is
     empty. Returns the ids of the ``ACCESS_REVIEW_ATTESTED`` rows.
     """
     from closegate_engine.engine.actor_control import EVENT_SUSPENDED
 
     settings = settings or load_access_review_settings()
+    validate_system(system)
     if not note.strip():
         raise AccessReviewError("An access review needs a note (what was checked, ticket id).")
     if not decisions:
@@ -291,6 +343,8 @@ def attest(
         raise AccessReviewError(f"Only a human: actor can attest access (got {reviewer!r}).")
     parsed: dict[str, Decision] = {}
     for actor_id, decision in decisions.items():
+        if not actor_id.strip() or actor_id != actor_id.strip():
+            raise AccessReviewError("Invalid identity id.")
         try:
             parsed[actor_id] = Decision(decision)
         except ValueError as exc:
@@ -310,24 +364,28 @@ def attest(
         if reviewer_record is not None and reviewer_record.is_suspended:
             raise AccessReviewError(f"{reviewer} is suspended and cannot attest access.")
         records: dict[str, ActorRecord] = {}
-        for actor_id in parsed:
-            record = ActorRepo.get_record(cx, actor_id)
-            if record is None:
-                raise AccessReviewError(f"{actor_id} is not a registered identity.")
-            records[actor_id] = record
+        if system == "closegate":
+            for actor_id in parsed:
+                record = ActorRepo.get_record(cx, actor_id)
+                if record is None:
+                    raise AccessReviewError(f"{actor_id} is not a registered identity.")
+                records[actor_id] = record
         ActorRepo.upsert(cx, Actor(id=reviewer, kind=_kind_for(reviewer), display_name=reviewer))
         now = gate_now_utc()
         at = now.isoformat()
         audit_ids: list[int] = []
         for actor_id, decision in parsed.items():
-            record = records[actor_id]
-            previous = _latest_reviews(cx, actor_id).get(actor_id)
-            prev_state, _ = _review_state(record, previous, now=now, interval=interval)
-            perms, limits = effective_permissions(record)
+            record = records.get(actor_id)
+            previous = _latest_reviews(cx, actor_id, system=system).get(actor_id)
+            prev_state = None
+            if record is not None:
+                prev_state, _ = _review_state(
+                    record.created_at, previous, now=now, interval=interval
+                )
             payload: dict[str, Any] = {
                 "review_id": review_id,
                 "target_actor": actor_id,
-                "target_kind": record.kind.value,
+                "system": system,
                 "reviewer": reviewer,
                 "reviewed_at": at,
                 "decision": decision.value,
@@ -335,19 +393,24 @@ def attest(
                 "next_review_due": (now + interval).isoformat()
                 if decision == Decision.KEEP
                 else None,
-                "effective_permissions": perms,
-                "limits": limits,
-                "status_at_review": record.status.value,
                 "previous_review_at": previous.get("reviewed_at") if previous else None,
                 "previous_decision": previous.get("decision") if previous else None,
             }
+            if record is not None:
+                perms, limits = effective_permissions(record)
+                payload.update(
+                    target_kind=record.kind.value,
+                    effective_permissions=perms,
+                    limits=limits,
+                    status_at_review=record.status.value,
+                )
             audit_ids.append(
                 AuditRepo.write(
                     cx,
                     AuditEvent(
                         actor_id=reviewer,
                         event_type=EVENT_ATTESTED,
-                        before_state=prev_state.value,
+                        before_state=prev_state.value if prev_state else None,
                         after_state=(
                             ReviewState.CURRENT.value
                             if decision == Decision.KEEP
@@ -358,7 +421,7 @@ def attest(
                     ),
                 )
             )
-            if decision == Decision.REVOKE and not record.is_suspended:
+            if record is not None and decision == Decision.REVOKE and not record.is_suspended:
                 reason = f"Access revoked in review {review_id}: {note}"
                 ActorRepo.suspend(cx, actor_id, by=reviewer, at=at, reason=reason)
                 AuditRepo.write(
@@ -435,6 +498,8 @@ def refuse_if_review_lapsed(
 __all__ = [
     "EVENT_ATTESTED",
     "Decision",
+    "ExternalAccess",
+    "external_inventory",
     "IdentityAccess",
     "ReviewState",
     "attest",
