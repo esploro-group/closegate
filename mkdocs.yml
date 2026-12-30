@@ -5,7 +5,7 @@ site_url: https://docs.esploro.group/closegate/
 repo_url: https://github.com/esploro-group/closegate
 repo_name: esploro-group/closegate
 edit_uri: edit/main/documentation/
-copyright: Apache-2.0 licensed. Copyright &copy; 2026 closegate contributors.
+copyright: Apache-2.0 licensed. Copyright &copy; 2026 Skelf Research Limited and the closegate contributors.
 
 # Two-doc-surface design: `docs/` is engineering ADRs (read by integrators);
 # `documentation/` is the finance-team-facing mkdocs site (read by controllers,

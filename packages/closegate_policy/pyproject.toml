@@ -5,7 +5,7 @@ description = "Policy gate, audit log, identity, money, calendar, clock — the 
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
-authors = [{ name = "Esploro Group", email = "hello@esploro.group" }]
+authors = [{ name = "Skelf Research Limited", email = "hello@esploro.group" }]
 keywords = [
     "finance",
     "close",
