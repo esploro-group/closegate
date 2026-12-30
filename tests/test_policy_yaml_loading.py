@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 from closegate_engine.cli import app
@@ -28,9 +28,8 @@ def project(tmp_path, monkeypatch):
     return Path("policy/policy.yaml")
 
 
-def _confirm(settings, account="1010", gl="gl", entity=None):
-    gate = Policy(load_matching_spec(settings.matching_spec_path))
-    match = Match(
+def _match(gl="gl", entity=None):
+    return Match(
         id="match",
         gl_entry_id=gl,
         entity_id=entity,
@@ -41,7 +40,11 @@ def _confirm(settings, account="1010", gl="gl", entity=None):
         state="PROPOSED_MATCH",
         amount_usd="12000",
     )
-    return gate.gate(Action.CONFIRM, match, ENGINE, {account})
+
+
+def _confirm(settings, account="1010", gl="gl", entity=None):
+    gate = Policy(load_matching_spec(settings.matching_spec_path))
+    return gate.gate(Action.CONFIRM, _match(gl, entity), ENGINE, {account})
 
 
 def test_policy_precedence_and_legacy_fallback(settings, project, caplog):
@@ -55,6 +58,20 @@ def test_policy_precedence_and_legacy_fallback(settings, project, caplog):
     blocked = _confirm(settings)
     assert isinstance(blocked, RequireHumanApproval)
     assert blocked.clause.rule_source == "policy/policy.yaml#/materiality_threshold_usd"
+
+
+def test_yaml_rule_source_uses_forward_slashes_on_windows(settings, project):
+    project.write_text("materiality_threshold_usd: 11999.99\n")
+    spec = load_matching_spec(settings.matching_spec_path)
+    # Load the real file first, then simulate a Windows path even on POSIX.
+    assert spec._policy is not None
+    spec._policy = spec._policy.model_copy(update={"path": PureWindowsPath(r"policy\policy.yaml")})
+    gate = Policy(spec)
+    blocked = gate.gate(Action.CONFIRM, _match(), ENGINE, {"1010"})
+    assert isinstance(blocked, RequireHumanApproval)
+    assert blocked.clause.rule_source == "policy/policy.yaml#/materiality_threshold_usd"
+    unresolved = gate.clauses[PolicyReason.ENTITY_UNRESOLVED]
+    assert unresolved.rule_source == "policy/policy.yaml#/entity_materiality_overrides"
 
 
 def test_threshold_only_keeps_customer_funds(settings, project):
@@ -144,7 +161,7 @@ def test_exact_restriction_without_spec_entry(settings, project, tmp_path):
     )
     decision = _confirm(settings)
     assert isinstance(decision, RequireHumanApproval)
-    assert decision.clause.rule_source.endswith("#/strategies/0/auto_confirm")
+    assert decision.clause.rule_source == "policy/policy.yaml#/strategies/0/auto_confirm"
 
 
 def test_entity_and_sensitive_accounts(settings, project, tmp_path):
@@ -165,10 +182,11 @@ def test_entity_and_sensitive_accounts(settings, project, tmp_path):
     assert isinstance(_confirm(settings), Allow)
     uk = _confirm(settings, gl="gl-uk")
     assert isinstance(uk, RequireHumanApproval)
-    assert uk.clause.rule_source.endswith("#/entity_materiality_overrides/uk")
+    assert uk.clause.rule_source == "policy/policy.yaml#/entity_materiality_overrides/uk"
     fees = _confirm(settings, "5030")
     assert isinstance(fees, RequireHumanApproval)
     assert fees.clause.rule_text == "Review fees"
+    assert fees.clause.rule_source == "policy/policy.yaml#/account_sensitivity/5030/tier_override"
     assert isinstance(_confirm(settings, "2030"), RequireHumanApproval)
 
 

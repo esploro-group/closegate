@@ -73,6 +73,7 @@ class Policy:
         self.overrides: dict[str, Decimal] = {}
         if self.loaded:
             policy = self.loaded.policy
+            self._rule_path = self.loaded.path.as_posix()
             self.overrides = policy.entity_materiality_overrides
             # ExactMatcher runs even without a spec entry. Require explicit eligibility.
             sources = {
@@ -80,14 +81,14 @@ class Policy:
                 for i, s in enumerate(spec.strategies)
             }
             for i, strategy in enumerate(policy.strategies):
-                sources[strategy.name] = f"{self.loaded.path}#/strategies/{i}/auto_confirm"
+                sources[strategy.name] = f"{self._rule_path}#/strategies/{i}/auto_confirm"
                 if not strategy.auto_confirm:
                     self.no_auto_confirm_types.add(strategy.name)
             if "exact_match" not in sources:
                 self.no_auto_confirm_types.add("exact_match")
             self.clauses = common_clauses(
                 spec.override_policy,
-                str(self.loaded.path),
+                self._rule_path,
                 override_source=(
                     None if "override_policy" in policy.model_fields_set else "matching_spec.json"
                 ),
@@ -159,7 +160,7 @@ class Policy:
         clauses[PolicyReason.MATERIALITY_OVER_THRESHOLD] = PolicyClause(
             reason=PolicyReason.MATERIALITY_OVER_THRESHOLD,
             rule_text=f"Engine confirm above ${threshold:,f} requires human review.",
-            rule_source=f"{self.loaded.path}#/{field}",
+            rule_source=f"{self._rule_path}#/{field}",
         )
         sensitive = accounts & self.always_human_accounts
         if sensitive:
@@ -168,7 +169,7 @@ class Policy:
             text = f"Account {code} requires human review."
             if tag:
                 key = _pointer_key(code)
-                source = f"{self.loaded.path}#/account_sensitivity/{key}/tier_override"
+                source = f"{self._rule_path}#/account_sensitivity/{key}/tier_override"
                 text = tag.reason or text
             elif code in self.loaded.chart_accounts:
                 source = f"chart_of_accounts.json#/{self.loaded.chart_accounts[code]}/sensitivity"
