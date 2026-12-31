@@ -155,6 +155,10 @@ always-human accounts (`recon://policy`) and answers with their verbatim clause 
 write whose amount cannot be read is denied. Amounts are compared in the policy's reporting
 currency; the gate does not convert currencies.
 
+A rule can also set its own `max_amount`, apply only `when` conditions on other input fields hold
+(for example `side == "sell"`), and cap the total over a rolling `window` such as one day, summed
+from the audit log. Every key is in the [tool-gate map reference](../reference/tool-gate-map.md).
+
 **Approve a held call.** A human, not the agent, runs on the gate host:
 
 ```bash
@@ -220,8 +224,8 @@ rules.
   them for replay; the harness makes the call after the gate allows it. A proxy that serves
   upstream tools through the gate is [#37](https://github.com/esploro-group/closegate/issues/37),
   still open.
-- **The rules are coarse.** One amount and a set of accounts per tool, the global materiality
-  threshold (no per-entity overrides), no FX. The general action model in
+- **The rules are coarse.** One amount and a set of accounts per rule, a per-rule limit or the
+  global materiality threshold (no per-entity overrides), no FX. The general action model in
   [#30](https://github.com/esploro-group/closegate/issues/30) is what would let `evaluate()` itself
   judge these calls.
 

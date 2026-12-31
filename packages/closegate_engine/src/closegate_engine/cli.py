@@ -1474,6 +1474,14 @@ def soc2_monitor(
 # ---------------------------------------------------------------------------
 
 
+def _toolgate_value(value: object) -> str:
+    if isinstance(value, tuple):
+        return "[" + ", ".join(_toolgate_value(v) for v in value) + "]"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
 @toolgate_app.command("check")
 def toolgate_check(
     path: Path = typer.Argument(..., help="Tool-gate map (YAML) to validate."),
@@ -1487,15 +1495,21 @@ def toolgate_check(
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=1) from exc
     table = Table(title=str(path), title_justify="left")
-    for col in ("tool (glob)", "effect", "amount", "accounts", "require_approval"):
+    for col in ("tool (glob)", "effect", "amount", "accounts", "require_approval", "limits"):
         table.add_column(col)
     for rule in gate_map.rules:
+        limits = [f"when {p.path} {p.op} {_toolgate_value(p.value)}" for p in rule.when]
+        if rule.max_amount is not None:
+            limits.append(f"max_amount {rule.max_amount}")
+        if rule.window is not None:
+            limits.append(rule.window.text())
         table.add_row(
-            rule.pattern,
+            rule.pattern if rule.index is None else f"{rule.pattern} [{rule.index}]",
             rule.effect,
             rule.amount or "—",
             ", ".join(rule.accounts) or "—",
             "yes" if rule.require_approval else "no",
+            "; ".join(limits) or "—",
         )
     console.print(table)
     console.print("Tools that match no rule are denied.")

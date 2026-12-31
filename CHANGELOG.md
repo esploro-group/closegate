@@ -6,6 +6,18 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Tool-gate map limits** (#113): a tool-gate map rule can now set `max_amount` (its own
+  threshold in place of the policy's materiality threshold, `MAP_AMOUNT_OVER_LIMIT`), `when`
+  conditions on any input field (`{path, op, value}` with `eq`, `ne`, `gt`, `gte`, `lt`, `lte`,
+  `in`; the rule applies only when they hold, and an unreadable field denies the call with
+  `CONDITION_UNREADABLE`), and a rolling `window` (`{sum, per, period, max}`) that holds the call
+  taking the total over `max` (`WINDOW_OVER_LIMIT`). Window totals are summed from earlier
+  `TOOL_CALL_ALLOWED` audit rows, so they survive restarts and no tool argument can reset them;
+  each audit payload now carries the gate clock's `decided_at`. A glob can list several rules,
+  tried in order. `toolgate check` prints the limits, and the new
+  [tool-gate map reference](documentation/reference/tool-gate-map.md) lists every key. Maps that
+  use none of the new keys decide exactly as before.
+
 - **Strands Agents tool-call gate** (`examples/strands-tool-gate/`, #106): `ClosegateToolGate`
   (`InterventionHandler` subclass) checks `POST /gate/tool-call` with `harness: "strands"`
   before any matching tool executes, mapping `allow` to `Proceed()`, `deny` to `Deny()`,

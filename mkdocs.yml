@@ -318,6 +318,7 @@ nav:
     - policy.yaml: reference/policy-yaml-reference.md
     - MCP server: reference/mcp-server.md
     - CLI: reference/cli.md
+    - Tool-gate map: reference/tool-gate-map.md
     - MCP tools: reference/mcp-tools.md
     - FSM reference: reference/fsm-reference.md
     - Currency & rounding: reference/currency-and-rounding.md
