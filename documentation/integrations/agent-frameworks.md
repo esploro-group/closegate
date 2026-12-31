@@ -98,6 +98,8 @@ applies the gate to every registered tool. Only an allow decision runs the
 tool. A hold returns the approval request ID, a denial returns the rule and
 audit ID, and a gate error blocks the call.
 
+Haystack sends anonymous usage telemetry by default. Set `HAYSTACK_TELEMETRY_ENABLED=False` before starting your agent to [disable telemetry](https://docs.haystack.deepset.ai/docs/telemetry).
+
 ```python
 from haystack.components.agents import Agent
 from haystack.hooks.human_in_the_loop import ConfirmationHook
