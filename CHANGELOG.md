@@ -18,6 +18,13 @@ All notable changes to closegate are documented here. The format follows [Keep a
   [tool-gate map reference](documentation/reference/tool-gate-map.md) lists every key. Maps that
   use none of the new keys decide exactly as before.
 
+- **DSPy tool-call gate adapter** (`closegate_engine.toolgate_dspy`, #166): DSPy adapter for
+  the tool-call gate (`gate_tool` / `gate_tools`), fail closed. Wraps `dspy.Tool` for both
+  sync `__call__` and async `acall` (mapping `allow` to tool execution, `requires_human_approval`
+  and `deny` to short model-readable strings, and unreachable/invalid gate responses to
+  `_UNAVAILABLE`), keeps `dspy>=3.5,<4` as an optional `dspy` extra imported lazily, and adds
+  offline tests with `dspy.utils.DummyLM` (`tests/test_toolgate_dspy.py`).
+
 - **Strands Agents tool-call gate** (`examples/strands-tool-gate/`, #106): `ClosegateToolGate`
   (`InterventionHandler` subclass) checks `POST /gate/tool-call` with `harness: "strands"`
   before any matching tool executes, mapping `allow` to `Proceed()`, `deny` to `Deny()`,

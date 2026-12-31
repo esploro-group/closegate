@@ -19,6 +19,7 @@ against the real server without an LLM API key.
 | [LangGraph](agent-langgraph.md) | `langchain-mcp-adapters`, `HumanInTheLoopMiddleware` | [`templates/langgraph-recon`](https://github.com/esploro-group/closegate/tree/main/templates/langgraph-recon) | full graph, scripted model |
 | [Google ADK](agent-google-adk.md) | `McpToolset`, `require_confirmation` | [`examples/google-adk`](https://github.com/esploro-group/closegate/tree/main/examples/google-adk) | full runner, scripted model |
 | [Pydantic AI](agent-pydantic-ai.md) | `WrapperToolset`, deferred approval | [Local journal](agent-pydantic-ai.md#wrap-the-tools) | scripted agent, loopback gate |
+| [DSPy](#dspy) | `gate_tool` / `gate_tools` wrapping `dspy.Tool` | [DSPy snippet](#dspy) | `DummyLM` + fake gate (`tests/test_toolgate_dspy.py`) |
 | [CrewAI](agent-crewai.md) | `MCPServerAdapter`, `before_tool_call` | [`examples/crewai`](https://github.com/esploro-group/closegate/tree/main/examples/crewai) | full crew, scripted model |
 | [Mastra](agent-mastra.md) | `MCPClient`, Agent `beforeToolCall` hook | [`templates/mastra-recon`](https://github.com/esploro-group/closegate/tree/main/templates/mastra-recon) | tools listed and executed |
 | [Slack HITL via webhook](slack-hitl-webhook.md) | escalation → outbox → `SlackNotifier` blocks | [`examples/slack-hitl-webhook`](https://github.com/esploro-group/closegate/tree/main/examples/slack-hitl-webhook) | local webhook receiver |
@@ -66,6 +67,26 @@ Once both packages are published:
 
 ```bash
 uvx closegate-engine mcp serve --transport stdio
+```
+
+## DSPy
+
+Install the optional `dspy` extra (`dspy>=3.5,<4`). Because DSPy swallows exceptions raised in callbacks, `gate_tool` and `gate_tools` wrap each `dspy.Tool` directly so `allow` runs the tool, `requires_human_approval` / `deny` return a short status string to the model, and gate errors fail closed:
+
+```python
+import dspy
+from closegate_engine.toolgate_dspy import gate_tools
+
+def post_journal(account: str, amount: float) -> str:
+    return f"posted {amount} to {account}"
+
+tools = gate_tools(
+    [dspy.Tool(post_journal)],
+    gate_url="http://127.0.0.1:8001",
+    actor_id="llm:dspy-agent",
+    name_prefix="mcp__ledger__",
+)
+react = dspy.ReAct("question -> answer", tools=tools)
 ```
 
 The DB must be seeded first (`closegate-engine seed` with the same
