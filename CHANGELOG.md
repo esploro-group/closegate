@@ -6,6 +6,10 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Haystack confirmation strategy** (#172): the optional `haystack` extra routes Agent tool
+  calls through the tool-call gate. Held and denied calls are blocked, and gate errors fail
+  closed.
+
 - **Tool-gate map limits** (#113): a tool-gate map rule can now set `max_amount` (its own
   threshold in place of the policy's materiality threshold, `MAP_AMOUNT_OVER_LIMIT`), `when`
   conditions on any input field (`{path, op, value}` with `eq`, `ne`, `gt`, `gte`, `lt`, `lte`,

@@ -20,6 +20,7 @@ against the real server without an LLM API key.
 | [Google ADK](agent-google-adk.md) | `McpToolset`, `require_confirmation` | [`examples/google-adk`](https://github.com/esploro-group/closegate/tree/main/examples/google-adk) | full runner, scripted model |
 | [Pydantic AI](agent-pydantic-ai.md) | `WrapperToolset`, deferred approval | [Local journal](agent-pydantic-ai.md#wrap-the-tools) | scripted agent, loopback gate |
 | [DSPy](#dspy) | `gate_tool` / `gate_tools` wrapping `dspy.Tool` | [DSPy snippet](#dspy) | `DummyLM` + fake gate (`tests/test_toolgate_dspy.py`) |
+| [Haystack](#haystack) | `ConfirmationHook` with `ClosegateConfirmationStrategy` | [Haystack snippet](#haystack) | scripted Agent + fake gate (`tests/test_toolgate_haystack.py`) |
 | [CrewAI](agent-crewai.md) | `MCPServerAdapter`, `before_tool_call` | [`examples/crewai`](https://github.com/esploro-group/closegate/tree/main/examples/crewai) | full crew, scripted model |
 | [Mastra](agent-mastra.md) | `MCPClient`, Agent `beforeToolCall` hook | [`templates/mastra-recon`](https://github.com/esploro-group/closegate/tree/main/templates/mastra-recon) | tools listed and executed |
 | [Slack HITL via webhook](slack-hitl-webhook.md) | escalation → outbox → `SlackNotifier` blocks | [`examples/slack-hitl-webhook`](https://github.com/esploro-group/closegate/tree/main/examples/slack-hitl-webhook) | local webhook receiver |
@@ -87,6 +88,31 @@ tools = gate_tools(
     name_prefix="mcp__ledger__",
 )
 react = dspy.ReAct("question -> answer", tools=tools)
+```
+
+## Haystack
+
+Install the optional `haystack` extra (`uv sync --extra haystack` from this checkout).
+Register a `ConfirmationHook` on the Agent's `before_tool` hook. The wildcard
+applies the gate to every registered tool. Only an allow decision runs the
+tool. A hold returns the approval request ID, a denial returns the rule and
+audit ID, and a gate error blocks the call.
+
+```python
+from haystack.components.agents import Agent
+from haystack.hooks.human_in_the_loop import ConfirmationHook
+
+from closegate_engine.toolgate_haystack import ClosegateConfirmationStrategy
+
+strategy = ClosegateConfirmationStrategy(
+    gate_url="http://127.0.0.1:8001",
+    actor_id="llm:haystack-agent",
+)
+agent = Agent(
+    chat_generator=chat_generator,
+    tools=tools,
+    hooks={"before_tool": [ConfirmationHook(confirmation_strategies={"*": strategy})]},
+)
 ```
 
 The DB must be seeded first (`closegate-engine seed` with the same

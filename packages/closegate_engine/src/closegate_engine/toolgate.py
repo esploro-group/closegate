@@ -124,6 +124,22 @@ class ToolGateError(ValueError):
     """The tool-gate map or a CLI request is invalid."""
 
 
+_UNAVAILABLE = "Closegate could not be reached or returned an invalid response. Tool not run."
+
+
+def _validate_actor_id(actor_id: str) -> None:
+    if not actor_id.startswith("llm:") or not actor_id[4:].strip():
+        raise ValueError("actor_id must start with llm: and include a name")
+
+
+def _format_blocked(decision: ToolDecision) -> str:
+    if decision.decision == "deny":
+        return f"denied: {decision.rule_text} ({decision.rule_source}, audit {decision.audit_id})"
+    if decision.decision == "requires_human_approval" and decision.request_id:
+        return f"held for approval: {decision.request_id}"
+    return _UNAVAILABLE
+
+
 # ---------------------------------------------------------------------------
 # The map
 # ---------------------------------------------------------------------------
