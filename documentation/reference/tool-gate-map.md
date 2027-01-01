@@ -165,8 +165,10 @@ would require an HMAC with a deployment key, which is not part of this feature.
   nobody thought to list.
 - **Fields the gate decides on cannot be redacted in this version.** A `redact` path must not
   overlap the rule's own `amount`, `accounts`, `when`, `window.sum` or `window.per` paths, nor
-  those of any rule whose glob can select the same tools, since selection runs across them;
-  `load_map` (and `toolgate check`) refuses such a map with a `ToolGateError`. `redact_patterns`
+  those of any rule whose glob can select the same tools, since selection runs across them. The
+  check is deliberately conservative: only two different literal patterns are treated as
+  disjoint, so a `redact` on `pay_*` is also checked against a rule on `*_out`, since both can
+  select `pay_out`. `load_map` (and `toolgate check`) refuses such a map with a `ToolGateError`. `redact_patterns`
   skip those paths for the rule that applies, so a pattern never hides a field that selection or
   the audit-log rolling-window recount reads (a per-IBAN window keeps counting even with
   `redact_patterns: [iban]`). Redacting a field the gate decides on would need a keyed group value

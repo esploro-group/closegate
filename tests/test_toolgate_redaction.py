@@ -323,6 +323,14 @@ tools:
             "    - effect: read\n      redact: [channel]\n",
             "'channel'",
         ),
+        (
+            # two globs can select the same tool without either matching the other
+            "tools:\n  'pay_*':\n    effect: write\n    amount: amount\n    max_amount: 10\n"
+            "    redact: [account]\n"
+            "  '*_out':\n    effect: deny\n"
+            "    when: [{path: account, op: eq, value: x}]\n",
+            "'account'",
+        ),
     ],
 )
 def test_redact_path_overlapping_a_decision_field_is_refused(

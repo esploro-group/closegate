@@ -333,11 +333,21 @@ def _rule_decision_paths(rule: ToolRule) -> set[str]:
     return paths
 
 
+_GLOB_CHARS = ("*", "?", "[")
+
+
 def _patterns_may_share_tools(first: str, second: str) -> bool:
-    """Whether two globs can select rules for the same tool name (conservative)."""
+    """Whether two patterns can select rules for the same tool name (conservative).
+
+    Whether two globs overlap is not cheap to decide (``pay_*`` and ``*_out`` both select
+    ``pay_out`` without either matching the other), so only two distinct literal patterns
+    are treated as disjoint; any pair involving a glob is assumed to share tools.
+    """
     if first == second:
         return True
-    return fnmatch.fnmatchcase(second, first) or fnmatch.fnmatchcase(first, second)
+    if any(ch in first for ch in _GLOB_CHARS) or any(ch in second for ch in _GLOB_CHARS):
+        return True
+    return False
 
 
 def _paths_overlap(first: str, second: str) -> bool:
