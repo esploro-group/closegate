@@ -1,3 +1,4 @@
+import logging
 from fnmatch import fnmatchcase
 from functools import partial
 
@@ -6,6 +7,8 @@ from mcp.server import MethodMiddleware
 from mcp.types import CallToolResult, TextContent
 
 from .toolgate import ToolGateClient
+
+logger = logging.getLogger(__name__)
 
 
 class ClosegateToolGateMiddleware(MethodMiddleware):
@@ -79,7 +82,12 @@ class ClosegateToolGateMiddleware(MethodMiddleware):
                 if not isinstance(decision.request_id, str) or not decision.request_id.strip():
                     raise ValueError("Missing approval request ID")
 
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "closegate gate check failed for %s: %s",
+                tool_name,
+                type(exc).__name__,
+            )
             return CallToolResult(
                 is_error=True,
                 content=[

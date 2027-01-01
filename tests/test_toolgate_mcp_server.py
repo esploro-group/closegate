@@ -131,8 +131,13 @@ async def test_requires_human_approval():
         ToolGateError("Gate unreachable"),
     ],
 )
-async def test_gate_unavailable(error):
+async def test_gate_unavailable(error, caplog):
     runs = []
+
+    caplog.set_level(
+        "WARNING",
+        logger="closegate_engine.toolgate_mcp_server",
+    )
 
     middleware = ClosegateToolGateMiddleware(
         gate_url=URL,
@@ -152,7 +157,15 @@ async def test_gate_unavailable(error):
 
     assert result.is_error
     assert not runs
-    assert "Tool blocked" in result.content[0].text
+    assert result.content[0].text == ("Closegate authorization failed. Tool blocked.")
+
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "closegate_engine.toolgate_mcp_server" and record.levelname == "WARNING"
+    ]
+
+    assert messages == [f"closegate gate check failed for create_payment: {type(error).__name__}"]
 
 
 @pytest.mark.anyio
