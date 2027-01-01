@@ -68,6 +68,8 @@ Field paths are dotted (`order.side`); `name[]` walks a list (`lines[].account`)
 | `max_amount` | number | This rule's own limit. It replaces the policy's materiality threshold for this rule: an amount above it needs a human (`MAP_AMOUNT_OVER_LIMIT`). Needs `effect: write` and `amount`. |
 | `when` | list of `{path, op, value}` | Conditions on any input field. The rule applies only when all of them hold. Any effect. |
 | `window` | `{sum, per, period, max}` | A cap on the total over a rolling window. Needs `effect: write`. |
+| `bind` | list of field paths | An approval for this rule covers only these input paths (plus the actor, the tool name and the recorded top-level key set), so a retry may change any other field. An empty list is rejected when the map loads. |
+| `approval_ttl` | ISO 8601 duration | How long this rule's approvals stay usable, replacing the default 24 hours. Recorded on the approval; later map changes affect only new approvals. |
 
 Write numbers as plain YAML numbers or as quoted strings (`"50000.00"`); the gate reads them as
 exact decimals.
@@ -137,6 +139,39 @@ split into many small calls that each pass a per-call check.
 
 A held window call is approved like any other held call (`closegate-engine toolgate approve`); the
 agent then retries the identical call.
+
+### `bind` and `approval_ttl`
+
+```yaml
+"broker__place_order":
+  effect: write
+  amount: notional
+  require_approval: true
+  bind: [symbol, side, quantity]
+  approval_ttl: PT5M
+```
+
+By default an approval binds the whole tool input: the agent retries the identical call, and any
+change — including a fresh client id or nonce the API requires — makes it a new call that needs a
+new approval. `bind` narrows what the approval covers:
+
+- The approval covers the actor, the tool name and the values at the `bind` paths. A retry that
+  changes only fields outside the list uses the existing approval; one that changes a bound field
+  needs a new approval. A bound field that is missing on the retry does not match either.
+- **The set of top-level input keys is recorded when the request opens.** A retry carrying a
+  top-level key that was not there then does not match, even if the new key is unbound — so a
+  field added to the tool later (say `destination_account`) cannot ride on an old approval. A
+  retry that drops an unbound field still matches.
+- `bind: []` is rejected when the map loads: binding nothing but the actor and the tool name
+  would be an approval window, not an approval.
+
+`approval_ttl` is an ISO 8601 duration in the same subset as a `window` period (`PT5M`, `P1D`;
+no months or years). It replaces the default 24-hour lifetime for this rule's approvals. The TTL
+is fixed when the approval is made and recorded on it, together with the `bind` list and the key
+set, so the audit row shows exactly what the approval covered; expiry is checked against that
+recorded TTL, and changing `approval_ttl` in the map affects only approvals made afterwards. An
+approval past its TTL is not used: the retry opens a new request, and the decision's audit row
+records `approval_status: expired` with the time the earlier approval expired.
 
 ## Reason codes
 
