@@ -487,6 +487,14 @@ another execution path.
 Human approval follows the same approval and retry process described
 above. The middleware does not execute or replay held calls.
 
+The MCP Python SDK middleware API is provisional and may change
+in future 2.x minor releases.
+
+The middleware forwards the request ID as `tool_use_id` when
+available. The optional `session_id` is omitted because the
+tested SDK does not expose it through the middleware's public
+request context.
+
 ### Indexed approval lookup and status reporting
 
 Approval state is indexed in `toolgate_approvals` (written in the same transaction as its
