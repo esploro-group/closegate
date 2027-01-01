@@ -71,18 +71,18 @@ closegate is opinionated. The non-negotiables are documented in
 
 | Rule | Enforced by |
 |---|---|
-| No `float` anywhere money/precision matters | `closegate-lint` + `decimal.FloatOperation` trap in tests |
-| No naive `datetime` in finance modules | `closegate-lint` |
-| No `datetime.now()` outside `closegate_policy.clock` | `closegate-lint` |
-| No `round()` on a `Decimal` (use `quantize`) | `closegate-lint` |
-| No `REAL` SQLite column for any money/price/rate column | `closegate-lint` |
-| Type hints required on public functions | mypy (M2 roadmap; today the test suite catches most) |
-| Docstrings on every public function | ruff D-rule subset |
+| No `float` anywhere money/precision matters | `decimal.FloatOperation` trap in tests + review |
+| No naive `datetime` in finance modules | `closegate_policy.clock.fake_now()` check + review |
+| No `datetime.now()` / `utcnow()` / `time.time()` outside `closegate_policy.clock` | `tests/test_source_rules.py` |
+| No `round()` on a `Decimal` (use `quantize`) | Review (hard to detect statically without types) |
+| No `REAL` SQLite column for any money/price/rate/usd column | `tests/test_source_rules.py` |
+| Type hints required on public functions | Planned (mypy not yet configured) |
+| Docstrings on every public function | Planned (ruff D-rules not yet configured) |
 | 100-char line length | ruff |
 
-Note: `closegate-lint`, mypy and the ruff D rules are not set up yet, so the
-rules above other than line length are currently enforced by review and, for
-floats, by the `FloatOperation` trap. Automating them is tracked in #11.
+Note: `tests/test_source_rules.py` enforces the wall-clock and SQLite `REAL`
+money-column rules above. `round()` on a `Decimal`, mypy, and ruff D-rules are
+still enforced by review until static typing is added.
 
 ## Tests
 

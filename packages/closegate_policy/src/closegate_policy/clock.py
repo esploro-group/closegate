@@ -5,9 +5,10 @@ gate_now_utc() snapshot per logical operation, never datetime.now() mid-flow.
 Production code reads system time only via this module; tests override via
 fake_now().
 
-This is enforced by the closegate_lint rule that forbids `datetime.now`,
-`datetime.utcnow`, or `time.time` outside this module in any code under
-`closegate_policy/`, `closegate_engine/`, or `closegate_agent/`.
+This is enforced by `tests/test_source_rules.py`, which forbids
+`datetime.now`, `datetime.utcnow`, or `time.time` outside this module
+(except explicitly allow-listed wall-clock uses) in any code under
+`packages/*/src/`.
 """
 
 from __future__ import annotations

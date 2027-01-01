@@ -6,6 +6,59 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Cursor `beforeMCPExecution` hook support** (`hooks/closegate_gate_hook.py`, #96):
+  supports Cursor Hooks v1 (Cursor 1.7+) `beforeMCPExecution` payloads alongside `PreToolUse`,
+  parsing Cursor's JSON-string `tool_input`, querying `POST /gate/tool-call` with
+  `harness: "cursor"`, and returning `{"permission": "allow" | "deny", ...}` on stdout while
+  failing closed on malformed payloads, unreachable gates, or unknown decisions. Tested in
+  `tests/test_harness_hook.py` and documented in
+  [agent harnesses](documentation/integrations/agent-harnesses.md#cursor).
+
+- **Tool-call audit redaction** (#175): a tool-gate map rule can set `redact` input paths and a map
+  can set `redact_patterns: [email, iban]`, replacing listed or matching values with
+  `[redacted:<path or pattern>]` before `tool_input` is written to `audit_events`. Markers carry no
+  hash of the value (a truncated hash of an IBAN or card number can be brute-forced); the approval
+  fingerprint still binds the full arguments, `toolgate pending` shows the redacted input plus the
+  fingerprint, and redaction is not retroactive for rows already written. With no redaction
+  configured, stored rows are byte-for-byte unchanged. Fields the gate decides on (`amount`,
+  `accounts`, `when`, `window`) cannot be redacted: `redact` paths overlapping them are rejected
+  at map load, and `redact_patterns` skip them so selection and rolling-window totals still
+  count. Documented in
+  [tool-gate map reference](documentation/reference/tool-gate-map.md#redaction-in-the-audit-log),
+  `docs/02-data-and-persistence.md` and `COMPLIANCE.md`.
+
+- **Haystack confirmation strategy** (#172): the optional `haystack` extra routes Agent tool
+  calls through the tool-call gate. Held and denied calls are blocked, and gate errors fail
+  closed.
+
+- **Tool-gate map limits** (#113): a tool-gate map rule can now set `max_amount` (its own
+  threshold in place of the policy's materiality threshold, `MAP_AMOUNT_OVER_LIMIT`), `when`
+  conditions on any input field (`{path, op, value}` with `eq`, `ne`, `gt`, `gte`, `lt`, `lte`,
+  `in`; the rule applies only when they hold, and an unreadable field denies the call with
+  `CONDITION_UNREADABLE`), and a rolling `window` (`{sum, per, period, max}`) that holds the call
+  taking the total over `max` (`WINDOW_OVER_LIMIT`). Window totals are summed from earlier
+  `TOOL_CALL_ALLOWED` audit rows, so they survive restarts and no tool argument can reset them;
+  each audit payload now carries the gate clock's `decided_at`. A glob can list several rules,
+  tried in order. `toolgate check` prints the limits, and the new
+  [tool-gate map reference](documentation/reference/tool-gate-map.md) lists every key. Maps that
+  use none of the new keys decide exactly as before.
+
+- **DSPy tool-call gate adapter** (`closegate_engine.toolgate_dspy`, #166): DSPy adapter for
+  the tool-call gate (`gate_tool` / `gate_tools`), fail closed. Wraps `dspy.Tool` for both
+  sync `__call__` and async `acall` (mapping `allow` to tool execution, `requires_human_approval`
+  and `deny` to short model-readable strings, and unreachable/invalid gate responses to
+  `_UNAVAILABLE`), keeps `dspy>=3.5,<4` as an optional `dspy` extra imported lazily, and adds
+  offline tests with `dspy.utils.DummyLM` (`tests/test_toolgate_dspy.py`).
+
+- **Strands Agents tool-call gate** (`examples/strands-tool-gate/`, #106): `ClosegateToolGate`
+  (`InterventionHandler` subclass) checks `POST /gate/tool-call` with `harness: "strands"`
+  before any matching tool executes, mapping `allow` to `Proceed()`, `deny` to `Deny()`,
+  `requires_human_approval` to `Deny()` by default or `Confirm()` when `wait_for_approval=True`
+  (re-checking the gate on resume), and failing closed with `gate_unreachable` / `gate_http_error`
+  when the gate cannot be reached. Keeps `strands-agents>=1.70.0` as an optional `strands` extra
+  imported lazily, with offline unit tests (`tests/test_strands_tool_gate.py`) and an offline
+  `smoke_test.py` listed in `examples/README.md` and `examples/run_smoke.sh`.
+
 - **Records-management tool-gate example** (`examples/records-hook/`, #155): a non-agent
   caller — a call-recording service — asks `POST /gate/tool-call` with `harness: "voicegate"`
   before deleting a job, exporting a bundle or releasing a legal hold. Reads are allowed,

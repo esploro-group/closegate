@@ -26,9 +26,10 @@ import sqlite3
 import subprocess
 import zipfile
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from closegate_policy.clock import gate_now_utc
 
 logger = logging.getLogger("closegate_engine.soc2")
 
@@ -229,7 +230,7 @@ def build_evidence_bundle(
     bundle.readme_lines = [
         "# SOC 2 evidence bundle",
         "",
-        f"- Generated: {datetime.now(UTC).isoformat()}",
+        f"- Generated: {gate_now_utc().isoformat()}",
         f"- Window: {since} → {until}",
         f"- Source DB: {db_path}",
         f"- Audit sample size: {len(audit_sample)} of available rows in window",
@@ -346,7 +347,7 @@ def evaluate_monitor(repo_root: Path) -> MonitorReport:
         for d in DETERMINISTIC_DIMENSIONS:
             rows.append(MonitorRow(d, "MISSING", "no eval run available", False))
         return MonitorReport(
-            generated_at=datetime.now(UTC).isoformat(),
+            generated_at=gate_now_utc().isoformat(),
             eval_run_id=None,
             deterministic_rows=rows,
             overall_ok=False,
@@ -370,7 +371,7 @@ def evaluate_monitor(repo_root: Path) -> MonitorReport:
 
     overall_ok = all(r.threshold_met for r in rows if r.status != "SKIPPED")
     return MonitorReport(
-        generated_at=datetime.now(UTC).isoformat(),
+        generated_at=gate_now_utc().isoformat(),
         eval_run_id=run_id,
         deterministic_rows=rows,
         overall_ok=overall_ok,

@@ -34,6 +34,7 @@ SMOKES=(
   "ormai-ledger|bash examples/ormai-ledger/e2e.sh"
   "records-hook|bash examples/records-hook/e2e.sh"
   "mastra|npm --prefix templates/mastra-recon install --no-audit --no-fund --silent && npm --prefix templates/mastra-recon run --silent smoke"
+  "strands-tool-gate|uv run --project examples/strands-tool-gate --extra strands python examples/strands-tool-gate/smoke_test.py"
 )
 
 want=("$@")

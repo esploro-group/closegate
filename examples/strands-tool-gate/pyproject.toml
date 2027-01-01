@@ -1,0 +1,15 @@
+[project]
+name = "closegate-example-strands-tool-gate"
+version = "0.1.0"
+description = "Strands Agents InterventionHandler that gates tool calls through closegate's POST /gate/tool-call."
+requires-python = ">=3.12,<3.14"
+license = "Apache-2.0"
+dependencies = []
+
+[project.optional-dependencies]
+strands = [
+    "strands-agents>=1.70.0",
+]
+
+[tool.uv]
+package = false

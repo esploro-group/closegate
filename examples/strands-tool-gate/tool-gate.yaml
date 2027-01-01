@@ -1,0 +1,10 @@
+tools:
+  mcp__ledger__post_journal:
+    effect: write
+    amount: amount
+    accounts: [account]
+  mcp__ledger__create_payment:
+    effect: write
+    amount: amount
+    accounts: [account]
+    require_approval: true

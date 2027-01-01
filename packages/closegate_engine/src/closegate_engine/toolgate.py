@@ -23,6 +23,12 @@ What it does, and what it does not:
   ``matching_spec.json``), plus an optional per-tool ``require_approval``.
   The amount is read from the tool input at the path the map gives and is
   compared in the policy's reporting currency; no FX conversion is applied.
+  A rule can set its own ``max_amount`` in place of the policy threshold, and
+  a rolling ``window`` cap summed from earlier allowed calls in the audit log.
+* A rule can carry ``when`` conditions on any input field; it then applies
+  only to calls they hold for, and the next matching rule is tried otherwise.
+  One glob can list several rules. A condition whose field cannot be read
+  denies the call.
 * A call that needs a human gets a request id. A distinct ``human:`` actor
   approves or rejects it out of band (``closegate-engine toolgate approve`` /
   ``reject``), with a rationale either way; the first decision wins and is
@@ -34,6 +40,12 @@ What it does, and what it does not:
 * Every decision is an ``audit_events`` row (append-only). Approval state is
   indexed in ``toolgate_approvals``, written in the same transaction as its
   audit row and verified against it before a call is allowed.
+* A rule can list ``redact`` input paths and a map can set ``redact_patterns``
+  (``email``, ``iban``) so sensitive values are replaced with a marker before
+  ``tool_input`` is written to the audit log. The approval fingerprint is still
+  computed over the full arguments, so an approval binds the exact call; a
+  marker never carries a hash of the value (a truncated hash of a card number
+  or IBAN could be brute-forced). Redaction is not retroactive.
 
 It is not the policy proxy of issue #37: nothing here forwards calls to an
 upstream server, and the harness hook is a guardrail on the harness, not a
@@ -50,6 +62,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 import threading
@@ -57,7 +70,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Literal
@@ -91,6 +104,7 @@ EVENT_TYPES = (
 APPROVAL_TTL = timedelta(hours=24)
 
 Effect = Literal["read", "write", "deny"]
+PredicateOp = Literal["eq", "ne", "gt", "gte", "lt", "lte", "in"]
 DecisionKind = Literal["allow", "deny", "requires_human_approval"]
 ApprovalLookupStatus = Literal["usable", "expired", "none", "mismatch"]
 RejectionLookupStatus = Literal["rejected", "none", "mismatch"]
@@ -100,6 +114,10 @@ UNMAPPED_TOOL = "UNMAPPED_TOOL"
 MAP_DENIES_TOOL = "MAP_DENIES_TOOL"
 MAP_REQUIRES_APPROVAL = "MAP_REQUIRES_APPROVAL"
 AMOUNT_UNREADABLE = "AMOUNT_UNREADABLE"
+MAP_AMOUNT_OVER_LIMIT = "MAP_AMOUNT_OVER_LIMIT"
+CONDITION_UNREADABLE = "CONDITION_UNREADABLE"
+WINDOW_OVER_LIMIT = "WINDOW_OVER_LIMIT"
+WINDOW_UNREADABLE = "WINDOW_UNREADABLE"
 NO_TOOL_GATE_MAP = "NO_TOOL_GATE_MAP"
 ACTOR_NOT_ALLOWED = "ACTOR_NOT_ALLOWED"
 APPROVED_BY_HUMAN = "APPROVED_BY_HUMAN"
@@ -112,9 +130,54 @@ class ToolGateError(ValueError):
     """The tool-gate map or a CLI request is invalid."""
 
 
+_UNAVAILABLE = "Closegate could not be reached or returned an invalid response. Tool not run."
+
+
+def _validate_actor_id(actor_id: str) -> None:
+    if not actor_id.startswith("llm:") or not actor_id[4:].strip():
+        raise ValueError("actor_id must start with llm: and include a name")
+
+
+def _format_blocked(decision: ToolDecision) -> str:
+    if decision.decision == "deny":
+        return f"denied: {decision.rule_text} ({decision.rule_source}, audit {decision.audit_id})"
+    if decision.decision == "requires_human_approval" and decision.request_id:
+        return f"held for approval: {decision.request_id}"
+    return _UNAVAILABLE
+
+
 # ---------------------------------------------------------------------------
 # The map
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Predicate:
+    """One ``when`` condition: ``{path, op, value}`` over the tool input."""
+
+    path: str
+    op: PredicateOp
+    #: ``Decimal`` for a number, ``str``, ``bool``, or a tuple of those for ``in``.
+    value: Any
+
+
+@dataclass(frozen=True)
+class WindowLimit:
+    """A rolling-window cap: ``{sum, per, period, max}``.
+
+    The sum is recomputed from earlier ``TOOL_CALL_ALLOWED`` audit rows on
+    every call, so it survives restarts and nothing in a tool call resets it.
+    """
+
+    sum: str
+    period: timedelta
+    period_text: str
+    max: Decimal
+    per: tuple[str, ...] = ()
+
+    def text(self) -> str:
+        per = f", per: [{', '.join(self.per)}]" if self.per else ""
+        return f"window: {{sum: {self.sum}{per}, period: {self.period_text}, max: {self.max}}}"
 
 
 @dataclass(frozen=True)
@@ -124,59 +187,364 @@ class ToolRule:
     amount: str | None = None
     accounts: tuple[str, ...] = ()
     require_approval: bool = False
+    #: Per-rule materiality threshold; replaces the policy's for this rule.
+    max_amount: Decimal | None = None
+    #: The rule applies only when every condition holds.
+    when: tuple[Predicate, ...] = ()
+    window: WindowLimit | None = None
+    #: Input paths whose values are replaced with a marker in the stored audit payload.
+    redact: tuple[str, ...] = ()
+    #: Position in the list when one pattern maps to several rules.
+    index: int | None = None
+
+
+@dataclass(frozen=True)
+class _Unreadable:
+    """A ``when`` condition whose field could not be read (the call is denied)."""
+
+    rule: ToolRule
+    position: int
 
 
 @dataclass(frozen=True)
 class ToolGateMap:
     path: Path
     rules: tuple[ToolRule, ...] = field(default_factory=tuple)
+    #: Built-in pattern names applied to every stored tool_input (map-wide default).
+    redact_patterns: tuple[str, ...] = ()
 
-    def rule_for(self, tool_name: str) -> ToolRule | None:
-        """First rule whose glob matches the tool name, in file order."""
+    def select(
+        self, tool_name: str, tool_input: dict[str, Any]
+    ) -> tuple[ToolRule | None, _Unreadable | None]:
+        """First rule whose glob matches and whose ``when`` conditions hold, in file order.
+
+        A condition whose field cannot be read stops the search (fail closed).
+        """
         for rule in self.rules:
-            if fnmatch.fnmatchcase(tool_name, rule.pattern):
-                return rule
-        return None
+            if not fnmatch.fnmatchcase(tool_name, rule.pattern):
+                continue
+            holds = True
+            for position, predicate in enumerate(rule.when):
+                result = _predicate_holds(predicate, tool_input)
+                if result is None:
+                    return rule, _Unreadable(rule, position)
+                if not result:
+                    holds = False
+                    break
+            if holds:
+                return rule, None
+        return None, None
+
+    def rule_for(self, tool_name: str, tool_input: dict[str, Any] | None = None) -> ToolRule | None:
+        """First rule that applies to the tool name (and input), in file order."""
+        rule, unreadable = self.select(tool_name, tool_input or {})
+        return None if unreadable is not None else rule
 
     def source(self, rule: ToolRule, key: str | None = None) -> str:
         pointer = f"{self.path}#/tools/{rule.pattern}"
+        if rule.index is not None:
+            pointer = f"{pointer}/{rule.index}"
         return f"{pointer}/{key}" if key else pointer
 
 
+_RULE_KEYS = {
+    "effect",
+    "amount",
+    "accounts",
+    "require_approval",
+    "max_amount",
+    "when",
+    "window",
+    "redact",
+}
+_MAP_KEYS = {"tools", "redact_patterns"}
+#: Built-in value patterns for the map-wide `redact_patterns` default.
+REDACT_PATTERNS: dict[str, re.Pattern[str]] = {
+    "email": re.compile(r"^[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}$", re.IGNORECASE),
+    "iban": re.compile(r"^[A-Z]{2}\d{2}(?:[ \-]?[A-Z0-9]){11,30}$", re.IGNORECASE),
+}
+_PREDICATE_OPS = ("eq", "ne", "gt", "gte", "lt", "lte", "in")
+_NUMERIC_OPS = ("gt", "gte", "lt", "lte")
+_PERIOD = re.compile(
+    r"^P(?:(?P<w>\d+)W)?(?:(?P<d>\d+)D)?(?:T(?:(?P<h>\d+)H)?(?:(?P<m>\d+)M)?(?:(?P<s>\d+)S)?)?$"
+)
+
+
+def _normalise_redact_path(raw: Any, where: str) -> str:
+    """Validate one redaction path; accepts ``$.counterparty.email`` or ``lines[].account``."""
+    if not isinstance(raw, str):
+        raise ToolGateError(f"{where} must be a field path")
+    path = raw.strip()
+    if path.startswith("$."):
+        path = path[2:]
+    elif path.startswith("$"):
+        raise ToolGateError(f"{where} must be a field path such as $.iban or lines[].account")
+    if not path:
+        raise ToolGateError(f"{where} must be a non-empty field path")
+    for part in path.split("."):
+        key = part[:-2] if part.endswith("[]") else part
+        if not key or "[" in key or "]" in key or "$" in key:
+            raise ToolGateError(f"{where} has an invalid path segment {part!r}")
+    return path
+
+
+def _load_redact(raw: Any, where: str) -> tuple[str, ...]:
+    items = [raw] if isinstance(raw, str) else raw
+    if not isinstance(items, list) or not items:
+        raise ToolGateError(f"{where} must be a non-empty field path or list of field paths")
+    return tuple(_normalise_redact_path(item, f"{where}[{i}]") for i, item in enumerate(items))
+
+
+def _load_redact_patterns(raw: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        raise ToolGateError(
+            f"{where} must be a list of pattern names ({', '.join(REDACT_PATTERNS)})"
+        )
+    unknown = [p for p in raw if not isinstance(p, str) or p not in REDACT_PATTERNS]
+    if unknown or not raw:
+        raise ToolGateError(
+            f"{where} must list at least one built-in pattern ({', '.join(REDACT_PATTERNS)})"
+        )
+    return tuple(raw)
+
+
+def _normalise_plain_path(path: str) -> str:
+    """A field path without the optional leading ``$.``."""
+    text = path.strip()
+    return text[2:] if text.startswith("$.") else text
+
+
+def _rule_decision_paths(rule: ToolRule) -> set[str]:
+    """Input paths the gate reads to decide with ``rule`` (amount, accounts, when, window).
+
+    Redaction must never hide these: a later ``when`` or approval check would misread the
+    call, and ``_window_check`` re-reads earlier ``tool_input`` from the audit log to total
+    a rolling window, so a redacted field would silently stop counting.
+    """
+    paths: set[str] = set()
+    if rule.amount is not None:
+        paths.add(_normalise_plain_path(rule.amount))
+    paths.update(_normalise_plain_path(a) for a in rule.accounts)
+    for predicate in rule.when:
+        paths.add(_normalise_plain_path(predicate.path))
+    if rule.window is not None:
+        paths.add(_normalise_plain_path(rule.window.sum))
+        paths.update(_normalise_plain_path(p) for p in rule.window.per)
+    return paths
+
+
+_GLOB_CHARS = ("*", "?", "[")
+
+
+def _patterns_may_share_tools(first: str, second: str) -> bool:
+    """Whether two patterns can select rules for the same tool name (conservative).
+
+    Whether two globs overlap is not cheap to decide (``pay_*`` and ``*_out`` both select
+    ``pay_out`` without either matching the other), so only two distinct literal patterns
+    are treated as disjoint; any pair involving a glob is assumed to share tools.
+    """
+    if first == second:
+        return True
+    if any(ch in first for ch in _GLOB_CHARS) or any(ch in second for ch in _GLOB_CHARS):
+        return True
+    return False
+
+
+def _paths_overlap(first: str, second: str) -> bool:
+    """Whether one field path is the other, or an ancestor/descendant of it."""
+    a = _normalise_plain_path(first).split(".")
+    b = _normalise_plain_path(second).split(".")
+    shortest = min(len(a), len(b))
+    return a[:shortest] == b[:shortest]
+
+
+def _decision_paths_for(
+    gate_map: ToolGateMap | None, rule: ToolRule | None, tool_name: str | None
+) -> frozenset[str]:
+    """Decision paths that ``redact_patterns`` must leave alone for this call."""
+    paths: set[str] = set()
+    if rule is not None:
+        paths |= _rule_decision_paths(rule)
+    if gate_map is not None and tool_name is not None:
+        for candidate in gate_map.rules:
+            if fnmatch.fnmatchcase(tool_name, candidate.pattern):
+                paths |= _rule_decision_paths(candidate)
+    return frozenset(paths)
+
+
+def _load_amount(raw: Any, where: str) -> Decimal:
+    if isinstance(raw, (int, float, str)) and not isinstance(raw, bool):
+        value = _to_decimal(raw)
+        if value is not None and value.is_finite() and value >= 0:
+            return value
+    raise ToolGateError(f"{where} must be a number of zero or more")
+
+
+def _load_scalar(raw: Any, where: str, *, numeric: bool) -> Decimal | str | bool:
+    if numeric or (isinstance(raw, (int, float)) and not isinstance(raw, bool)):
+        if isinstance(raw, (int, float, str)) and not isinstance(raw, bool):
+            value = _to_decimal(raw)
+            if value is not None and value.is_finite():
+                return value
+        raise ToolGateError(f"{where} must be a number")
+    if isinstance(raw, (str, bool)):
+        return raw
+    raise ToolGateError(f"{where} must be a string, number or true/false")
+
+
+def _load_when(raw: Any, where: str) -> tuple[Predicate, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise ToolGateError(f"{where} must be a list of {{path, op, value}} conditions")
+    out: list[Predicate] = []
+    for i, item in enumerate(raw):
+        at = f"{where}[{i}]"
+        if not isinstance(item, dict) or set(item) != {"path", "op", "value"}:
+            raise ToolGateError(f"{at} must be a mapping with exactly path, op and value")
+        path, op, value = item["path"], item["op"], item["value"]
+        if not isinstance(path, str) or not path:
+            raise ToolGateError(f"{at}.path must be a field path")
+        if op not in _PREDICATE_OPS:
+            raise ToolGateError(f"{at}.op must be one of {', '.join(_PREDICATE_OPS)}")
+        if op == "in":
+            if not isinstance(value, list) or not value:
+                raise ToolGateError(f"{at}.value must be a non-empty list for op: in")
+            loaded: Any = tuple(
+                _load_scalar(v, f"{at}.value[{j}]", numeric=False) for j, v in enumerate(value)
+            )
+        else:
+            loaded = _load_scalar(value, f"{at}.value", numeric=op in _NUMERIC_OPS)
+        out.append(Predicate(path=path, op=op, value=loaded))
+    return tuple(out)
+
+
+def _load_window(raw: Any, where: str) -> WindowLimit:
+    if not isinstance(raw, dict):
+        raise ToolGateError(f"{where} must be a mapping with sum, period and max")
+    unknown = set(raw) - {"sum", "per", "period", "max"}
+    if unknown:
+        raise ToolGateError(f"{where} has unknown keys {sorted(unknown)}")
+    missing = {"sum", "period", "max"} - set(raw)
+    if missing:
+        raise ToolGateError(f"{where} is missing {sorted(missing)}")
+    total = raw["sum"]
+    if not isinstance(total, str) or not total:
+        raise ToolGateError(f"{where}.sum must be a field path")
+    per = raw.get("per") or []
+    if isinstance(per, str):
+        per = [per]
+    if not isinstance(per, list) or not all(isinstance(p, str) and p for p in per):
+        raise ToolGateError(f"{where}.per must be a list of field paths")
+    period_text = raw["period"]
+    match = _PERIOD.match(period_text) if isinstance(period_text, str) else None
+    period = (
+        timedelta(
+            weeks=int(match["w"] or 0),
+            days=int(match["d"] or 0),
+            hours=int(match["h"] or 0),
+            minutes=int(match["m"] or 0),
+            seconds=int(match["s"] or 0),
+        )
+        if match
+        else timedelta(0)
+    )
+    if period <= timedelta(0):
+        raise ToolGateError(
+            f"{where}.period must be an ISO 8601 duration in weeks, days, hours, minutes "
+            "or seconds, such as P1D or PT4H"
+        )
+    return WindowLimit(
+        sum=total,
+        per=tuple(per),
+        period=period,
+        period_text=str(period_text),
+        max=_load_amount(raw["max"], f"{where}.max"),
+    )
+
+
+def _load_rule(path: Path, pattern: str, spec: Any, index: int | None) -> ToolRule:
+    where = f"tools.{pattern}" if index is None else f"tools.{pattern}[{index}]"
+    if not isinstance(spec, dict):
+        raise ToolGateError(f"{path}: {where} must be a mapping")
+    unknown = set(spec) - _RULE_KEYS
+    if unknown:
+        raise ToolGateError(f"{path}: {where} has unknown keys {sorted(unknown)}")
+    effect = spec.get("effect")
+    if effect not in ("read", "write", "deny"):
+        raise ToolGateError(f"{path}: {where}.effect must be read, write or deny")
+    accounts = spec.get("accounts") or []
+    if isinstance(accounts, str):
+        accounts = [accounts]
+    amount = spec.get("amount")
+    if amount is not None and not isinstance(amount, str):
+        raise ToolGateError(f"{path}: {where}.amount must be a field path")
+    for key in ("max_amount", "window"):
+        if key in spec and effect != "write":
+            raise ToolGateError(f"{path}: {where}.{key} needs effect: write")
+    max_amount = None
+    if "max_amount" in spec:
+        if amount is None:
+            raise ToolGateError(f"{path}: {where}.max_amount needs an amount field path")
+        max_amount = _load_amount(spec["max_amount"], f"{path}: {where}.max_amount")
+    when = _load_when(spec["when"], f"{path}: {where}.when") if "when" in spec else ()
+    window = _load_window(spec["window"], f"{path}: {where}.window") if "window" in spec else None
+    redact = _load_redact(spec["redact"], f"{path}: {where}.redact") if "redact" in spec else ()
+    return ToolRule(
+        pattern=pattern,
+        effect=effect,
+        amount=amount,
+        accounts=tuple(str(a) for a in accounts),
+        require_approval=bool(spec.get("require_approval", False)),
+        max_amount=max_amount,
+        when=when,
+        window=window,
+        redact=redact,
+        index=index,
+    )
+
+
 def load_map(path: Path) -> ToolGateMap:
-    """Parse and validate a tool-gate map. Raises :class:`ToolGateError`."""
+    """Parse and validate a tool-gate map. Raises :class:`ToolGateError`.
+
+    Each ``tools:`` entry maps a glob to one rule, or to a list of rules tried
+    in order (so one tool can have different rules under different ``when``
+    conditions). Optional top-level ``redact_patterns`` sets map-wide redaction.
+    """
     try:
         raw = yaml.safe_load(path.expanduser().read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise ToolGateError(f"cannot read tool-gate map {path}: {exc}") from exc
     if not isinstance(raw, dict) or not isinstance(raw.get("tools"), dict):
         raise ToolGateError(f"{path}: expected a mapping with a `tools:` mapping")
+    unknown = set(raw) - _MAP_KEYS
+    if unknown:
+        raise ToolGateError(f"{path}: has unknown top-level keys {sorted(unknown)}")
+    patterns = (
+        _load_redact_patterns(raw["redact_patterns"], f"{path}: redact_patterns")
+        if "redact_patterns" in raw
+        else ()
+    )
     rules: list[ToolRule] = []
     for pattern, spec in raw["tools"].items():
-        if not isinstance(spec, dict):
-            raise ToolGateError(f"{path}: tools.{pattern} must be a mapping")
-        unknown = set(spec) - {"effect", "amount", "accounts", "require_approval"}
-        if unknown:
-            raise ToolGateError(f"{path}: tools.{pattern} has unknown keys {sorted(unknown)}")
-        effect = spec.get("effect")
-        if effect not in ("read", "write", "deny"):
-            raise ToolGateError(f"{path}: tools.{pattern}.effect must be read, write or deny")
-        accounts = spec.get("accounts") or []
-        if isinstance(accounts, str):
-            accounts = [accounts]
-        amount = spec.get("amount")
-        if amount is not None and not isinstance(amount, str):
-            raise ToolGateError(f"{path}: tools.{pattern}.amount must be a field path")
-        rules.append(
-            ToolRule(
-                pattern=str(pattern),
-                effect=effect,
-                amount=amount,
-                accounts=tuple(str(a) for a in accounts),
-                require_approval=bool(spec.get("require_approval", False)),
-            )
-        )
-    return ToolGateMap(path=path, rules=tuple(rules))
+        if isinstance(spec, list):
+            if not spec:
+                raise ToolGateError(f"{path}: tools.{pattern} must list at least one rule")
+            rules.extend(_load_rule(path, str(pattern), s, i) for i, s in enumerate(spec))
+        else:
+            rules.append(_load_rule(path, str(pattern), spec, None))
+    for rule in rules:
+        for redact_path in rule.redact:
+            for other in rules:
+                if not _patterns_may_share_tools(rule.pattern, other.pattern):
+                    continue
+                for decision_path in sorted(_rule_decision_paths(other)):
+                    if _paths_overlap(redact_path, decision_path):
+                        owner = "the rule's own" if other is rule else f"tools.{other.pattern!s}'s"
+                        raise ToolGateError(
+                            f"{path}: tools.{rule.pattern} redact path {redact_path!r} overlaps "
+                            f"{owner} {decision_path!r}, which the gate reads to decide; "
+                            "amount, accounts, when and window fields cannot be redacted"
+                        )
+    return ToolGateMap(path=path, rules=tuple(rules), redact_patterns=patterns)
 
 
 def extract(value: Any, path: str) -> list[Any]:
@@ -204,6 +572,91 @@ def extract(value: Any, path: str) -> list[Any]:
     return current
 
 
+# ---------------------------------------------------------------------------
+# Redaction of stored tool inputs
+# ---------------------------------------------------------------------------
+
+
+def _replace_at(value: Any, parts: list[str], marker: str) -> Any:
+    """Return a shallow-copied structure with the value at ``parts`` replaced by ``marker``."""
+    if not parts:
+        return marker
+    part = parts[0]
+    is_list = part.endswith("[]")
+    key = part[:-2] if is_list else part
+    rest = parts[1:]
+    if isinstance(value, dict) and key in value:
+        target = value[key]
+        if is_list:
+            if not isinstance(target, list):
+                return value
+            return {**value, key: [_replace_at(item, rest, marker) for item in target]}
+        return {**value, key: _replace_at(target, rest, marker)}
+    return value
+
+
+def _is_decision_path(path: str, skip: frozenset[str]) -> bool:
+    return path in skip or (path.endswith("[]") and path[:-2] in skip)
+
+
+def _apply_patterns(
+    value: Any,
+    patterns: tuple[str, ...],
+    skip: frozenset[str] = frozenset(),
+    path: str = "",
+) -> Any:
+    if path and _is_decision_path(path, skip):
+        return value
+    if isinstance(value, str):
+        for pattern in patterns:
+            if REDACT_PATTERNS[pattern].fullmatch(value.strip()):
+                return f"[redacted:{pattern}]"
+        return value
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            segment = f"{key}[]" if isinstance(item, list) else key
+            child = f"{path}.{segment}" if path else segment
+            out[key] = _apply_patterns(item, patterns, skip, child)
+        return out
+    if isinstance(value, list):
+        return [_apply_patterns(item, patterns, skip, path) for item in value]
+    return value
+
+
+def redact_tool_input(
+    tool_input: dict[str, Any],
+    gate_map: ToolGateMap | None,
+    rule: ToolRule | None = None,
+    tool_name: str | None = None,
+) -> dict[str, Any]:
+    """Copy ``tool_input`` with configured paths and value patterns replaced by markers.
+
+    A marker names the path or pattern (``[redacted:iban]``, ``[redacted:email]``) and
+    never carries a hash of the value: a truncated, unsalted hash of a card number or IBAN
+    could be brute-forced. The caller's dict is never mutated, so policy evaluation and
+    ``approval_key`` still see the full arguments. With no redaction configured the input
+    is returned unchanged, byte for byte.
+
+    ``redact_patterns`` skip the paths the gate decides on for this call (the rule's
+    ``amount``, ``accounts``, ``when`` and ``window`` fields, plus the same fields of any
+    rule that could be selected for ``tool_name``): those must stay readable so later
+    selection and the audit-log window recount keep working. ``redact`` paths cannot name
+    them at all; :func:`load_map` rejects such maps.
+    """
+    paths = rule.redact if rule is not None else ()
+    patterns = gate_map.redact_patterns if gate_map is not None else ()
+    if not paths and not patterns:
+        return tool_input
+    out: Any = tool_input
+    for path in paths:
+        out = _replace_at(out, path.split("."), f"[redacted:{path}]")
+    if patterns:
+        skip = _decision_paths_for(gate_map, rule, tool_name)
+        out = _apply_patterns(out, patterns, skip)
+    return out
+
+
 def _to_decimal(value: Any) -> Decimal | None:
     if isinstance(value, bool) or value is None:
         return None
@@ -212,6 +665,66 @@ def _to_decimal(value: Any) -> Decimal | None:
         return Decimal(str(value).replace(",", "").strip())
     except (InvalidOperation, ValueError):
         return None
+
+
+def _finite(value: Any) -> Decimal | None:
+    number = _to_decimal(value)
+    return number if number is not None and number.is_finite() else None
+
+
+def _scalar_eq(expected: Decimal | str | bool, actual: Any) -> bool | None:
+    """``actual == expected`` for a ``when`` condition; ``None`` when unreadable.
+
+    A number compares as a number (``"1,000"`` equals ``1000``), a string as
+    text and ``true``/``false`` only with a JSON boolean. A field that must
+    be a number for the comparison and is not one is unreadable.
+    """
+    if isinstance(expected, bool):
+        return isinstance(actual, bool) and actual is expected
+    if isinstance(expected, Decimal):
+        number = None if isinstance(actual, bool) else _finite(actual)
+        return None if number is None else number == expected
+    return False if isinstance(actual, bool) else str(actual) == expected
+
+
+def _predicate_holds(predicate: Predicate, tool_input: dict[str, Any]) -> bool | None:
+    """Whether every value at ``predicate.path`` satisfies it.
+
+    ``None`` means unreadable: the field is missing, is not a single value
+    (an object, a list or null), or is not a number where one is needed.
+    """
+    values = extract(tool_input, predicate.path)
+    if not values or any(v is None or isinstance(v, (dict, list)) for v in values):
+        return None
+    results: list[bool | None] = []
+    for actual in values:
+        op = predicate.op
+        if op in _NUMERIC_OPS:
+            number = None if isinstance(actual, bool) else _finite(actual)
+            if number is None:
+                results.append(None)
+                continue
+            limit = predicate.value
+            results.append(
+                {
+                    "gt": number > limit,
+                    "gte": number >= limit,
+                    "lt": number < limit,
+                    "lte": number <= limit,
+                }[op]
+            )
+        elif op == "in":
+            hits = [_scalar_eq(e, actual) for e in predicate.value]
+            if any(h is True for h in hits):
+                results.append(True)
+            else:
+                results.append(None if all(h is None for h in hits) else False)
+        else:
+            hit = _scalar_eq(predicate.value, actual)
+            results.append(None if hit is None else (hit if op == "eq" else not hit))
+    if any(r is None for r in results):
+        return None
+    return all(results)
 
 
 # ---------------------------------------------------------------------------
@@ -293,14 +806,28 @@ def _evaluate(
             "system",
             "Set CLOSEGATE_TOOL_GATE_MAP on the gate to a tool-gate map file.",
         )
-    rule = gate_map.rule_for(call.tool_name)
+    rule, unreadable = gate_map.select(call.tool_name, call.tool_input)
+    if unreadable is not None:
+        predicate = unreadable.rule.when[unreadable.position]
+        return (
+            "deny",
+            CONDITION_UNREADABLE,
+            "A tool call is denied when a field that a `when` condition reads cannot be read.",
+            gate_map.source(unreadable.rule, f"when/{unreadable.position}"),
+            f"No usable value at `{predicate.path}` for `{predicate.op}` in the tool input.",
+        )
     if rule is None:
         return (
             "deny",
             UNMAPPED_TOOL,
             "A tool call that the tool-gate map does not name is denied.",
             str(gate_map.path),
-            f"{call.tool_name} matches no entry under tools:.",
+            f"{call.tool_name} matches no entry under tools:"
+            + (
+                " whose `when` conditions hold."
+                if any(fnmatch.fnmatchcase(call.tool_name, r.pattern) for r in gate_map.rules)
+                else "."
+            ),
         )
     if rule.effect == "read":
         return ("allow", READ_ONLY_TOOL, "effect: read", gate_map.source(rule, "effect"), "")
@@ -326,7 +853,20 @@ def _evaluate(
                 f"No number at `{rule.amount}` in the tool input.",
             )
         total = sum((a for a in amounts if a is not None), Decimal(0))
-        if abs(total) > policy.cap:
+        if rule.max_amount is not None:
+            if abs(total) > rule.max_amount:
+                detail = (
+                    f"Amount {total} at `{rule.amount}` is above this tool's limit of "
+                    f"{rule.max_amount}."
+                )
+                return (
+                    "requires_human_approval",
+                    MAP_AMOUNT_OVER_LIMIT,
+                    f"max_amount: {rule.max_amount}",
+                    gate_map.source(rule, "max_amount"),
+                    detail,
+                )
+        elif abs(total) > policy.cap:
             reason, text, source = _clause(policy.clauses[PolicyReason.MATERIALITY_OVER_THRESHOLD])
             detail = f"Amount {total} at `{rule.amount}` is above the threshold of {policy.cap}."
             return ("requires_human_approval", reason, text, source, detail)
@@ -340,6 +880,113 @@ def _evaluate(
             "",
         )
     return ("allow", WITHIN_POLICY, "No rule requires a human for this call.", "system", "")
+
+
+# ---------------------------------------------------------------------------
+# Rolling windows, summed from the audit log
+# ---------------------------------------------------------------------------
+
+
+def _stamp(when: datetime) -> str:
+    """Fixed-width UTC timestamp, so stamps compare correctly as text."""
+    return when.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _call_sum(tool_input: dict[str, Any], path: str) -> Decimal | None:
+    """Size of one call for a window: ``abs`` of the summed values, or ``None``."""
+    numbers = [None if isinstance(v, bool) else _finite(v) for v in extract(tool_input, path)]
+    if not numbers or any(n is None for n in numbers):
+        return None
+    return abs(sum((n for n in numbers if n is not None), Decimal(0)))
+
+
+def _window_group(tool_input: dict[str, Any], per: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The values at the ``per`` paths, canonicalised; ``None`` if one is missing."""
+    out: list[str] = []
+    for path in per:
+        values = extract(tool_input, path)
+        if not values:
+            return None
+        out.append(json.dumps(values, sort_keys=True, separators=(",", ":"), default=str))
+    return tuple(out)
+
+
+def _window_check(
+    cx: sqlite3.Connection, gate_map: ToolGateMap, rule: ToolRule, call: ToolCall, now: datetime
+) -> tuple[DecisionKind, str, str, str, str] | None:
+    """Hold a call that would take the rule's window over its ``max``.
+
+    The running total is summed from earlier ``TOOL_CALL_ALLOWED`` rows (plain
+    allows and approved calls that were used) decided within ``period`` before
+    ``now``, that the current map sends to this same rule and that share the
+    call's ``per`` values. Only the append-only audit log is read, so the
+    total survives restarts and no tool argument can reset it. Called inside
+    the decision's ``BEGIN IMMEDIATE`` transaction, so two calls cannot both
+    pass on the same headroom.
+    """
+    window = rule.window
+    if window is None:
+        return None
+    this = _call_sum(call.tool_input, window.sum)
+    group = _window_group(call.tool_input, window.per)
+    if this is None or group is None:
+        missing = (
+            window.sum
+            if this is None
+            else next(p for p in window.per if not extract(call.tool_input, p))
+        )
+        return (
+            "deny",
+            WINDOW_UNREADABLE,
+            "A write with a window limit is denied when a field the window reads cannot be read.",
+            gate_map.source(rule, "window"),
+            f"No usable value at `{missing}` in the tool input.",
+        )
+    cutoff = now - window.period
+    rows = cx.execute(
+        "SELECT payload_json FROM audit_events WHERE event_type=? AND ("
+        "CASE WHEN json_extract(payload_json, '$.decided_at') IS NOT NULL "
+        "THEN json_extract(payload_json, '$.decided_at') > ? ELSE ts > ? END) ORDER BY id",
+        (
+            EVENT_ALLOWED,
+            _stamp(cutoff),
+            # Rows written before decided_at existed: the column is SQLite UTC time.
+            cutoff.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+        ),
+    ).fetchall()
+    used = Decimal(0)
+    for row in rows:
+        p = _payload(row)
+        name, tool_input = p.get("tool_name"), p.get("tool_input")
+        if not isinstance(name, str) or not isinstance(tool_input, dict):
+            continue
+        if not fnmatch.fnmatchcase(name, rule.pattern):
+            continue
+        if gate_map.select(name, tool_input)[0] is not rule:
+            continue
+        if _window_group(tool_input, window.per) != group:
+            continue
+        prior = _call_sum(tool_input, window.sum)
+        if prior is not None:
+            used += prior
+    if used + this <= window.max:
+        return None
+    scope = (
+        " for " + ", ".join(f"{p} = {g}" for p, g in zip(window.per, group, strict=True))
+        if window.per
+        else ""
+    )
+    detail = (
+        f"Allowed calls in the last {window.period_text}{scope} total {used}; this call adds "
+        f"{this} at `{window.sum}`, which makes {used + this}, above the limit of {window.max}."
+    )
+    return (
+        "requires_human_approval",
+        WINDOW_OVER_LIMIT,
+        window.text(),
+        gate_map.source(rule, "window"),
+        detail,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -698,9 +1345,16 @@ class ToolGate:
 
         now = gate_now_utc()
         key = approval_key(call)
+        selected, _ = (
+            self.gate_map.select(call.tool_name, call.tool_input)
+            if self.gate_map is not None
+            else (None, None)
+        )
         payload: dict[str, Any] = {
             "tool_name": call.tool_name,
-            "tool_input": call.tool_input,
+            "tool_input": redact_tool_input(
+                call.tool_input, self.gate_map, selected, call.tool_name
+            ),
             "fingerprint": key,
             "tool_use_id": call.tool_use_id,
             "harness": call.harness,
@@ -709,6 +1363,8 @@ class ToolGate:
             "rule_text": text,
             "rule_source": source,
             "detail": detail,
+            # Gate clock (closegate_policy.clock), read by window limits.
+            "decided_at": _stamp(now),
         }
         with self._lock:
             cx = self._connect()
@@ -720,6 +1376,21 @@ class ToolGate:
                     actor_id = "engine:v1"  # unknown prefix: attribute the denial to the gate
                     payload["asserted_actor"] = call.actor_id
                 _ensure_actor(cx, actor_id)
+                # Window limits read the audit log, so they are checked here, in
+                # the same transaction as this decision's own audit row.
+                if decision == "allow" and reason == WITHIN_POLICY and self.gate_map is not None:
+                    rule, _ = self.gate_map.select(call.tool_name, call.tool_input)
+                    if rule is not None and rule.window is not None:
+                        hit = _window_check(cx, self.gate_map, rule, call, now)
+                        if hit is not None:
+                            decision, reason, text, source, detail = hit
+                            payload.update(
+                                decision=decision,
+                                reason=reason,
+                                rule_text=text,
+                                rule_source=source,
+                                detail=detail,
+                            )
                 # Operator kill switch (#81), read in this transaction: a suspended
                 # actor is denied whatever the map says, and cannot use an approval.
                 record = ActorRepo.get_record(cx, actor_id)
@@ -857,6 +1528,7 @@ class ToolGate:
                             "actor_id": row["actor_id"],
                             "tool_name": p.get("tool_name"),
                             "tool_input": p.get("tool_input"),
+                            "fingerprint": p.get("fingerprint"),
                             "reason": p.get("reason"),
                             "detail": p.get("detail"),
                         }
@@ -1044,6 +1716,7 @@ class ToolGateClient:
 __all__ = [
     "APPROVAL_TTL",
     "EVENT_TYPES",
+    "REDACT_PATTERNS",
     "ApprovalLookupStatus",
     "RejectionLookupStatus",
     "ToolCall",
@@ -1052,8 +1725,11 @@ __all__ = [
     "ToolGateClient",
     "ToolGateError",
     "ToolGateMap",
+    "Predicate",
     "ToolRule",
+    "WindowLimit",
     "approval_key",
     "extract",
     "load_map",
+    "redact_tool_input",
 ]

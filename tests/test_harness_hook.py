@@ -227,3 +227,75 @@ def test_hooks_json_wires_the_script_fail_closed():
     (handler,) = entry["hooks"]
     assert "hooks/closegate_gate_hook.py" in handler["command"]
     assert handler["onFailure"] == "block"
+
+
+def _cursor_payload(tool_input: object = '{"account": "2010", "amount": 25000}') -> dict:
+    # Pinned to Cursor Hooks v1 (Cursor 1.7+) beforeMCPExecution input shape.
+    return {
+        "hook_event_name": "beforeMCPExecution",
+        "conversation_id": "conv-cursor-1",
+        "generation_id": "gen-cursor-1",
+        "workspace_roots": ["/workspace"],
+        "server": "ledger",
+        "tool_name": "mcp__ledger__post_journal",
+        "tool_input": tool_input,
+        "url": None,
+        "command": "closegate-engine mcp serve --transport stdio",
+    }
+
+
+def test_cursor_allow_parses_json_tool_input_and_prints_allow(monkeypatch, capsys):
+    monkeypatch.setenv("CLOSEGATE_HOOK_ACTOR_ID", "llm:cursor")
+    stub = StubGate({"decision": "allow", "audit_id": 7})
+    rc = _run(monkeypatch, stub, _cursor_payload())
+
+    assert rc == hook.ALLOW
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"permission": "allow"}
+    assert stub.calls[0]["body"] == {
+        "tool_name": "mcp__ledger__post_journal",
+        "tool_input": {"account": "2010", "amount": 25000},
+        "session_id": "conv-cursor-1",
+        "tool_use_id": "gen-cursor-1",
+        "harness": "cursor",
+    }
+
+
+def test_cursor_deny_and_hold_answer_permission_deny(monkeypatch, capsys):
+    monkeypatch.setenv("CLOSEGATE_HOOK_ACTOR_ID", "llm:cursor")
+    stub = StubGate(
+        {
+            "decision": "requires_human_approval",
+            "reason": "material_write",
+            "rule_text": "Approval required",
+            "rule_source": "policy.yaml:12",
+            "request_id": "tcr_99",
+            "audit_id": 8,
+        }
+    )
+    rc = _run(monkeypatch, stub, _cursor_payload())
+    assert rc == hook.BLOCK
+    out = json.loads(capsys.readouterr().out)
+    assert out["permission"] == "deny"
+    assert "tcr_99" in out["agent_message"]
+    assert out["user_message"] == out["agent_message"]
+
+
+def test_cursor_malformed_unreachable_and_unknown_fail_closed(monkeypatch, capsys):
+    monkeypatch.setenv("CLOSEGATE_HOOK_ACTOR_ID", "llm:cursor")
+
+    for bad_input in ("{not-json", "[1, 2, 3]", 42):
+        stub = StubGate({"decision": "allow"})
+        rc = _run(monkeypatch, stub, _cursor_payload(bad_input))
+        assert rc == hook.BLOCK
+        assert stub.calls == []
+        out = json.loads(capsys.readouterr().out)
+        assert out["permission"] == "deny"
+
+    stub_down = StubGate(exc=OSError("connection refused"))
+    assert _run(monkeypatch, stub_down, _cursor_payload()) == hook.BLOCK
+    assert json.loads(capsys.readouterr().out)["permission"] == "deny"
+
+    stub_unknown = StubGate({"decision": "unexpected"})
+    assert _run(monkeypatch, stub_unknown, _cursor_payload()) == hook.BLOCK
+    assert json.loads(capsys.readouterr().out)["permission"] == "deny"

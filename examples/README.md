@@ -20,6 +20,7 @@ without an LLM API key.
 | [Event-contract hook](event-contract-hook/) | `PreToolUse` tool-call gate for simulated event-contract orders (`notional_usd` materiality, `require_approval`, wildcard deny) | `bash examples/event-contract-hook/e2e.sh` | yes: offline `e2e.sh` against local HTTP gate + audit-row check |
 | [Records hook (voicegate)](records-hook/) | A non-agent caller: a call-recording service asks `POST /gate/tool-call` as `service:voicegate-api` / `human:reviewer-1` before deleting a job, exporting a bundle or releasing a hold (read allowed, writes held, wildcard deny, approver ≠ requester) | `bash examples/records-hook/e2e.sh` | yes: offline `e2e.sh` against local HTTP gate + audit-row check |
 | [OrmAI ledger gate](ormai-ledger/) | `PreToolUse` tool-call gate in front of an OrmAI-shaped SQLite MCP server (`read` pass, `db.create` materiality/1030/unreadable, `db.update` held, `db.delete` denied) | `bash examples/ormai-ledger/e2e.sh` | yes: offline `e2e.sh` against local HTTP gate + audit-row check |
+| [Strands Agents tool-call gate](strands-tool-gate/) | Strands `InterventionHandler` (`ClosegateToolGate`) checking `POST /gate/tool-call` (`Proceed`, `Deny`, `Confirm`/resume, fail-closed `gate_unreachable`) | `uv run --project examples/strands-tool-gate --extra strands python examples/strands-tool-gate/smoke_test.py` | yes: offline `smoke_test.py` against local HTTP gate |
 
 Run every smoke test:
 
