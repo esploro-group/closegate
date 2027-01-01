@@ -213,6 +213,8 @@ nav:
   - For auditors:
     - One-pager: for-auditors/one-pager.md
     - Control mapping (detailed): for-auditors/control-mapping-detailed.md
+    - Model-risk note: for-auditors/model-risk-note.md
+    - Framework mapping (ISO 27001, DORA, SR 11-7, EU AI Act): for-auditors/framework-mapping.md
     - RBI agentic AI safeguards: https://github.com/esploro-group/closegate/blob/main/docs/regulatory/rbi-agentic-ai.md
     - Audit evidence package: for-auditors/audit-evidence-package.md
     - Type 2 evidence package: for-auditors/type-2-evidence-package.md
