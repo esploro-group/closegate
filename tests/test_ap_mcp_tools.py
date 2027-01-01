@@ -8,6 +8,7 @@ so the test mirrors what an LLM agent would do.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -17,10 +18,13 @@ from closegate_engine.config import EngineSettings, MatchingSpec
 from closegate_engine.mcp_server import auth
 from closegate_engine.mcp_server.server import build_app
 from closegate_engine.store import db as dbmod
+from closegate_engine.workflows.ap_three_way.mcp_tools import payment_run_digest
 from closegate_engine.workflows.ap_three_way.models import (
     GoodsReceipt,
     GRLine,
+    Invoice,
     InvoiceState,
+    PaymentRun,
     PaymentRunState,
     POLine,
     POState,
@@ -29,6 +33,8 @@ from closegate_engine.workflows.ap_three_way.models import (
 )
 from closegate_engine.workflows.ap_three_way.repos import (
     GoodsReceiptRepo,
+    InvoiceRepo,
+    PaymentRunRepo,
     POrepo,
     VendorMasterRepo,
 )
@@ -404,3 +410,204 @@ async def test_llm_actor_cannot_approve_or_submit_payments(ap_app):
     )
     assert blocked["policy_violation"]["reason"] == "llm_actor_requires_human"
     assert blocked["policy_violation"]["tier"] == "T3"
+
+
+def test_payment_run_digest_stability_and_sensitivity():
+    now = datetime(2027, 1, 1, tzinfo=UTC)
+    inv_a = Invoice(
+        invoice_id="INV-A",
+        vendor_id="V1",
+        vendor_name="Acme",
+        invoice_number="A-1",
+        invoice_date=now,
+        currency="USD",
+        total=Decimal("100.00"),
+    )
+    inv_b = Invoice(
+        invoice_id="INV-B",
+        vendor_id="V2",
+        vendor_name="Beta",
+        invoice_number="B-1",
+        invoice_date=now,
+        currency="USD",
+        total=Decimal("250.50"),
+    )
+    run = PaymentRun(
+        payment_run_id="PR-1",
+        invoice_ids=["INV-A", "INV-B"],
+        requested_by="human:carol",
+        total_amount=Decimal("350.50"),
+        currency="USD",
+    )
+    d1 = payment_run_digest(run, [inv_a, inv_b])
+    d2 = payment_run_digest(run, [inv_b, inv_a])
+    assert d1 == d2  # Lookup order does not change digest; run.invoice_ids order does.
+
+    reordered = run.model_copy(update={"invoice_ids": ["INV-B", "INV-A"]})
+    assert payment_run_digest(reordered, [inv_a, inv_b]) != d1
+
+    tampered_inv = inv_a.model_copy(update={"total": Decimal("100.01")})
+    assert payment_run_digest(run, [tampered_inv, inv_b]) != d1
+
+
+async def test_submit_refuses_tampered_payment_run_and_voids_approval(ap_app):
+    app, _service, settings = ap_app
+    _seed_ap_baseline(settings)
+
+    auth.set_actor_id("llm:agent")
+    await _call_json(app, "ap_ingest_invoice", {"invoice_payload": _invoice_payload()})
+    auth.set_actor_id("human:bob")
+    await _call_json(
+        app, "ap_approve_invoice_for_payment", {"invoice_id": "INV-001", "rationale": "ok"}
+    )
+    auth.set_actor_id("human:carol")
+    pr_id = (await _call_json(app, "ap_propose_payment_run", {"invoice_ids": ["INV-001"]}))[
+        "payment_run"
+    ]["payment_run_id"]
+    auth.set_actor_id("human:dave")
+    approved = await _call_json(
+        app, "ap_approve_payment_run", {"payment_run_id": pr_id, "rationale": "approved"}
+    )
+    approved_digest = approved["payment_run"]["approved_digest"]
+    assert approved_digest
+
+    # Tamper with the invoice amount behind the run after approval.
+    cx = dbmod.connect(settings.db_path)
+    try:
+        inv = InvoiceRepo.get(cx, "INV-001")
+        assert inv is not None
+        inv.total = inv.total + Decimal("1.00")
+        InvoiceRepo.upsert(cx, inv)
+        cx.commit()
+    finally:
+        cx.close()
+
+    auth.set_actor_id("human:eve")
+    refused = await _call_json(
+        app, "ap_submit_payment_run", {"payment_run_id": pr_id, "rationale": "submit"}
+    )
+    assert refused["requires_human_approval"] is True
+    assert refused["policy_violation"]["reason"] == "approval_does_not_match_run"
+
+    cx = dbmod.connect(settings.db_path)
+    try:
+        pr = PaymentRunRepo.get(cx, pr_id)
+        assert pr is not None
+        assert pr.state == PaymentRunState.DRAFT
+        assert pr.approved_by is None
+        assert pr.approved_digest is None
+        assert pr.submitted_by is None
+        row = cx.execute(
+            "SELECT payload_json FROM audit_events "
+            "WHERE event_type = 'PAYMENT_RUN_SUBMIT_REFUSED' "
+            "AND json_extract(payload_json, '$.payment_run_id') = ?",
+            (pr_id,),
+        ).fetchone()
+        assert row is not None
+        payload = json.loads(row["payload_json"])
+        assert payload["reason"] == "approval_does_not_match_run"
+        assert payload["approved_digest"] == approved_digest
+        assert payload["current_digest"] != approved_digest
+    finally:
+        cx.close()
+
+
+async def test_submit_refuses_legacy_approval_without_digest(ap_app):
+    app, _service, settings = ap_app
+    _seed_ap_baseline(settings)
+
+    auth.set_actor_id("llm:agent")
+    await _call_json(app, "ap_ingest_invoice", {"invoice_payload": _invoice_payload()})
+    auth.set_actor_id("human:bob")
+    await _call_json(
+        app, "ap_approve_invoice_for_payment", {"invoice_id": "INV-001", "rationale": "ok"}
+    )
+    auth.set_actor_id("human:carol")
+    pr_id = (await _call_json(app, "ap_propose_payment_run", {"invoice_ids": ["INV-001"]}))[
+        "payment_run"
+    ]["payment_run_id"]
+    auth.set_actor_id("human:dave")
+    await _call_json(
+        app, "ap_approve_payment_run", {"payment_run_id": pr_id, "rationale": "approved"}
+    )
+
+    # Simulate a run approved before MI-24 digests existed.
+    cx = dbmod.connect(settings.db_path)
+    try:
+        pr = PaymentRunRepo.get(cx, pr_id)
+        assert pr is not None
+        pr.approved_digest = None
+        PaymentRunRepo.upsert(cx, pr)
+        cx.commit()
+    finally:
+        cx.close()
+
+    auth.set_actor_id("human:eve")
+    refused = await _call_json(
+        app, "ap_submit_payment_run", {"payment_run_id": pr_id, "rationale": "submit"}
+    )
+    assert refused["policy_violation"]["reason"] == "approval_does_not_match_run"
+
+    cx = dbmod.connect(settings.db_path)
+    try:
+        pr = PaymentRunRepo.get(cx, pr_id)
+        assert pr is not None
+        assert pr.state == PaymentRunState.DRAFT
+        assert pr.approved_by is None
+        row = cx.execute(
+            "SELECT payload_json FROM audit_events "
+            "WHERE event_type = 'PAYMENT_RUN_SUBMIT_REFUSED' "
+            "AND json_extract(payload_json, '$.payment_run_id') = ?",
+            (pr_id,),
+        ).fetchone()
+        assert row is not None
+        payload = json.loads(row["payload_json"])
+        assert payload["approved_digest"] is None
+        assert payload["current_digest"]
+    finally:
+        cx.close()
+
+
+async def test_submit_unchanged_records_recomputable_audit_digest(ap_app):
+    app, _service, settings = ap_app
+    _seed_ap_baseline(settings)
+
+    auth.set_actor_id("llm:agent")
+    await _call_json(app, "ap_ingest_invoice", {"invoice_payload": _invoice_payload()})
+    auth.set_actor_id("human:bob")
+    await _call_json(
+        app, "ap_approve_invoice_for_payment", {"invoice_id": "INV-001", "rationale": "ok"}
+    )
+    auth.set_actor_id("human:carol")
+    pr_id = (await _call_json(app, "ap_propose_payment_run", {"invoice_ids": ["INV-001"]}))[
+        "payment_run"
+    ]["payment_run_id"]
+    auth.set_actor_id("human:dave")
+    approved = await _call_json(
+        app, "ap_approve_payment_run", {"payment_run_id": pr_id, "rationale": "approved"}
+    )
+    auth.set_actor_id("human:eve")
+    submitted = await _call_json(
+        app, "ap_submit_payment_run", {"payment_run_id": pr_id, "rationale": "submit"}
+    )
+    assert submitted["payment_run"]["state"] == PaymentRunState.SUBMITTED.value
+
+    cx = dbmod.connect(settings.db_path)
+    try:
+        row = cx.execute(
+            "SELECT payload_json FROM audit_events "
+            "WHERE event_type = 'PAYMENT_RUN_SUBMITTED' "
+            "AND json_extract(payload_json, '$.payment_run_id') = ?",
+            (pr_id,),
+        ).fetchone()
+        assert row is not None
+        payload = json.loads(row["payload_json"])
+        canonical = json.dumps(
+            payload["resolved_action"], sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        recomputed = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        assert payload["approved_digest"] == approved["payment_run"]["approved_digest"]
+        assert payload["current_digest"] == recomputed
+        assert payload["approved_digest"] == recomputed
+    finally:
+        cx.close()

@@ -6,6 +6,15 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Payment-run approval digest binding (FINOS AIGF MI-24 §4 and §6, #180):**
+  `ap_approve_payment_run` computes and stores `approved_digest` (SHA-256 over canonical JSON
+  of `payment_run_id`, `currency`, `total_amount`, and the ordered invoice list with string
+  amounts, `digest_form: "closegate-payment-run/1"`). `ap_submit_payment_run` recomputes the
+  digest, refuses with `reason="approval_does_not_match_run"` (voiding the approval back to
+  `DRAFT`) when the run changed or predates approval digests, and records both digests plus
+  the `resolved_action` payload in `audit_events`. Documented in
+  [FINOS alignment](documentation/about/finos.md#finos-ai-governance-framework-mi-24-mapping).
+
 - **Cursor `beforeMCPExecution` hook support** (`hooks/closegate_gate_hook.py`, #96):
   supports Cursor Hooks v1 (Cursor 1.7+) `beforeMCPExecution` payloads alongside `PreToolUse`,
   parsing Cursor's JSON-string `tool_input`, querying `POST /gate/tool-call` with

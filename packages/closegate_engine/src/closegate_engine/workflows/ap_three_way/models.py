@@ -234,6 +234,7 @@ class PaymentRun(BaseModel):
     state: PaymentRunState = PaymentRunState.DRAFT
     requested_by: str
     approved_by: str | None = None
+    approved_digest: str | None = None
     submitted_by: str | None = None
     total_amount: Decimal
     currency: str
