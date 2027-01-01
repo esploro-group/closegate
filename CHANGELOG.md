@@ -6,6 +6,16 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Tool-gate field binding and per-rule approval TTL** (#114): a tool-gate map rule can now set
+  `bind` (a list of input field paths an approval covers, so a retry that changes only an
+  unbound field — a fresh client id, a nonce — uses the existing approval) and `approval_ttl`
+  (an ISO 8601 duration replacing the default 24-hour approval lifetime for that rule). The
+  request records the set of top-level input keys it carried, and a retry carrying a key that
+  was not recorded does not match, so a field added to a tool later cannot ride on an old
+  approval. `bind: []` is rejected when the map loads. The bind, the key set and the TTL are
+  recorded on the approval itself, and expiry is checked against that recorded TTL, so changing
+  `approval_ttl` affects only new approvals. Maps that use neither key decide exactly as before.
+
 - **Haystack confirmation strategy** (#172): the optional `haystack` extra routes Agent tool
   calls through the tool-call gate. Held and denied calls are blocked, and gate errors fail
   closed.

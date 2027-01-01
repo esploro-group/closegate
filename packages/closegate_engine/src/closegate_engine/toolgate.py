@@ -37,6 +37,15 @@ What it does, and what it does not:
   retries the identical call. A rejection binds the same fingerprint: an
   identical retry returns the earlier rejection and its rationale instead of
   opening a new request, while any payload change is a new call.
+* A rule can narrow that binding with ``bind`` (#114): the approval then
+  covers the actor, the tool name, the values at the listed input paths and
+  the set of top-level input keys the request carried, so a retry that
+  changes only an unbound field (a fresh client id, a nonce) still matches,
+  while a retry that changes a bound field or adds a top-level key does not.
+  A rule's ``approval_ttl`` replaces the default lifetime for its approvals;
+  the bind, the key set and the TTL that applied are recorded on the request
+  and the approval, and expiry is checked against that recorded TTL, never
+  against the map as it stands later.
 * Every decision is an ``audit_events`` row (append-only). Approval state is
   indexed in ``toolgate_approvals``, written in the same transaction as its
   audit row and verified against it before a call is allowed.
@@ -186,6 +195,14 @@ class ToolRule:
     #: The rule applies only when every condition holds.
     when: tuple[Predicate, ...] = ()
     window: WindowLimit | None = None
+    #: Input paths an approval for this rule binds (#114); ``None`` binds the
+    #: whole input, as before.
+    bind: tuple[str, ...] | None = None
+    #: Approval lifetime for this rule's approvals; ``None`` keeps
+    #: :data:`APPROVAL_TTL`.
+    approval_ttl: timedelta | None = None
+    #: The ``approval_ttl`` as written in the map, recorded on approvals.
+    approval_ttl_text: str | None = None
     #: Position in the list when one pattern maps to several rules.
     index: int | None = None
 
@@ -245,12 +262,57 @@ _RULE_KEYS = {
     "max_amount",
     "when",
     "window",
+    "bind",
+    "approval_ttl",
 }
 _PREDICATE_OPS = ("eq", "ne", "gt", "gte", "lt", "lte", "in")
 _NUMERIC_OPS = ("gt", "gte", "lt", "lte")
 _PERIOD = re.compile(
     r"^P(?:(?P<w>\d+)W)?(?:(?P<d>\d+)D)?(?:T(?:(?P<h>\d+)H)?(?:(?P<m>\d+)M)?(?:(?P<s>\d+)S)?)?$"
 )
+
+
+def _parse_duration(text: str) -> timedelta | None:
+    """Parse the ISO 8601 duration subset the map accepts.
+
+    Weeks, days, hours, minutes and seconds only: no months or years, whose
+    length depends on the calendar. ``None`` when the text is not a duration
+    in that subset (or is zero-length).
+    """
+    match = _PERIOD.match(text)
+    if match is None:
+        return None
+    return timedelta(
+        weeks=int(match["w"] or 0),
+        days=int(match["d"] or 0),
+        hours=int(match["h"] or 0),
+        minutes=int(match["m"] or 0),
+        seconds=int(match["s"] or 0),
+    )
+
+
+def _duration_text(delta: timedelta) -> str:
+    """Render a whole-second ``timedelta`` in the subset `_parse_duration` reads."""
+    total = int(delta.total_seconds())
+    weeks, rem = divmod(total, 7 * 24 * 3600)
+    days, rem = divmod(rem, 24 * 3600)
+    hours, rem = divmod(rem, 3600)
+    minutes, seconds = divmod(rem, 60)
+    out = "P"
+    if weeks:
+        out += f"{weeks}W"
+    if days:
+        out += f"{days}D"
+    time = ""
+    if hours:
+        time += f"{hours}H"
+    if minutes:
+        time += f"{minutes}M"
+    if seconds:
+        time += f"{seconds}S"
+    if time:
+        out += "T" + time
+    return out if out != "P" else "PT0S"
 
 
 def _load_amount(raw: Any, where: str) -> Decimal:
@@ -316,19 +378,8 @@ def _load_window(raw: Any, where: str) -> WindowLimit:
     if not isinstance(per, list) or not all(isinstance(p, str) and p for p in per):
         raise ToolGateError(f"{where}.per must be a list of field paths")
     period_text = raw["period"]
-    match = _PERIOD.match(period_text) if isinstance(period_text, str) else None
-    period = (
-        timedelta(
-            weeks=int(match["w"] or 0),
-            days=int(match["d"] or 0),
-            hours=int(match["h"] or 0),
-            minutes=int(match["m"] or 0),
-            seconds=int(match["s"] or 0),
-        )
-        if match
-        else timedelta(0)
-    )
-    if period <= timedelta(0):
+    period = _parse_duration(period_text) if isinstance(period_text, str) else None
+    if period is None or period <= timedelta(0):
         raise ToolGateError(
             f"{where}.period must be an ISO 8601 duration in weeks, days, hours, minutes "
             "or seconds, such as P1D or PT4H"
@@ -340,6 +391,30 @@ def _load_window(raw: Any, where: str) -> WindowLimit:
         period_text=str(period_text),
         max=_load_amount(raw["max"], f"{where}.max"),
     )
+
+
+def _load_bind(raw: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        raise ToolGateError(f"{where} must be a list of field paths")
+    if not raw:
+        raise ToolGateError(
+            f"{where} must name at least one field path: an empty bind would cover "
+            "only the actor and the tool name, which is an approval window, not "
+            "an approval"
+        )
+    if not all(isinstance(p, str) and p for p in raw):
+        raise ToolGateError(f"{where} entries must be field paths")
+    return tuple(raw)
+
+
+def _load_ttl(raw: Any, where: str) -> tuple[timedelta, str]:
+    period = _parse_duration(raw) if isinstance(raw, str) else None
+    if period is None or period <= timedelta(0):
+        raise ToolGateError(
+            f"{where} must be an ISO 8601 duration in weeks, days, hours, minutes "
+            "or seconds, such as PT5M or P1D"
+        )
+    return period, raw
 
 
 def _load_rule(path: Path, pattern: str, spec: Any, index: int | None) -> ToolRule:
@@ -368,6 +443,13 @@ def _load_rule(path: Path, pattern: str, spec: Any, index: int | None) -> ToolRu
         max_amount = _load_amount(spec["max_amount"], f"{path}: {where}.max_amount")
     when = _load_when(spec["when"], f"{path}: {where}.when") if "when" in spec else ()
     window = _load_window(spec["window"], f"{path}: {where}.window") if "window" in spec else None
+    bind = _load_bind(spec["bind"], f"{path}: {where}.bind") if "bind" in spec else None
+    approval_ttl: timedelta | None = None
+    approval_ttl_text: str | None = None
+    if "approval_ttl" in spec:
+        approval_ttl, approval_ttl_text = _load_ttl(
+            spec["approval_ttl"], f"{path}: {where}.approval_ttl"
+        )
     return ToolRule(
         pattern=pattern,
         effect=effect,
@@ -377,6 +459,9 @@ def _load_rule(path: Path, pattern: str, spec: Any, index: int | None) -> ToolRu
         max_amount=max_amount,
         when=when,
         window=window,
+        bind=bind,
+        approval_ttl=approval_ttl,
+        approval_ttl_text=approval_ttl_text,
         index=index,
     )
 
@@ -519,6 +604,26 @@ class ToolCall:
         """sha256 over the actor, tool name and canonical arguments."""
         canonical = json.dumps(
             {"actor": self.actor_id, "tool": self.tool_name, "input": self.tool_input},
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    def bound_fingerprint(self, bind: tuple[str, ...]) -> str:
+        """sha256 over the actor, tool name and the values at the ``bind`` paths (#114).
+
+        Fields outside ``bind`` are absent from the hash, so they can change
+        between a request and its retry without breaking the match; a bound
+        field that is missing hashes as an empty list, so removing one still
+        changes the fingerprint.
+        """
+        canonical = json.dumps(
+            {
+                "actor": self.actor_id,
+                "tool": self.tool_name,
+                "bound": {path: extract(self.tool_input, path) for path in bind},
+            },
             sort_keys=True,
             separators=(",", ":"),
             default=str,
@@ -771,12 +876,18 @@ def _payload(row: sqlite3.Row) -> dict[str, Any]:
     return json.loads(row["payload_json"]) if row["payload_json"] else {}
 
 
-def approval_key(call: ToolCall) -> str:
+def approval_key(call: ToolCall, rule: ToolRule | None = None) -> str:
     """Derive the lookup key binding a tool call to its approval.
 
-    Kept in one place so approval-key changes (such as field scoping in #114)
-    only need to update this function.
+    Kept in one place so approval-key changes only need to update this
+    function. With no rule, or a rule without ``bind``, the key is the call's
+    full fingerprint. With ``bind`` (#114) the key covers only the bound
+    input paths, so a retry that changes an unbound field still matches the
+    approval it was given for; the top-level key-set guard in the lookups
+    below keeps a retry carrying new fields from matching.
     """
+    if rule is not None and rule.bind:
+        return call.bound_fingerprint(rule.bind)
     return call.fingerprint
 
 
@@ -924,8 +1035,41 @@ def _verify_approval_audit(cx: sqlite3.Connection, idx_row: sqlite3.Row, key: st
     return None
 
 
+def _recorded_input_keys(cx: sqlite3.Connection, request_audit_id: int) -> frozenset[str] | None:
+    """Top-level input keys recorded on a request's audit row (#114).
+
+    Falls back to the keys of the recorded ``tool_input`` for rows written
+    before the key set was stored on its own. ``None`` when the row cannot be
+    read or recorded neither.
+    """
+    row = cx.execute(
+        "SELECT payload_json FROM audit_events WHERE id=?", (request_audit_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    p = _payload(row)
+    keys = p.get("input_keys")
+    if isinstance(keys, list):
+        return frozenset(str(k) for k in keys)
+    tool_input = p.get("tool_input")
+    if isinstance(tool_input, dict):
+        return frozenset(tool_input)
+    return None
+
+
+def _covers(recorded: frozenset[str] | None, input_keys: frozenset[str]) -> bool:
+    """Whether an approval recorded with ``recorded`` keys covers a call's keys.
+
+    Unknown shape means a new approval (#114): a call carrying a top-level
+    key the request did not record does not match its approval, so a field
+    added to the tool later cannot ride on it. A request that recorded no
+    key set (``None``) keeps the pre-#114 behaviour.
+    """
+    return recorded is None or input_keys <= recorded
+
+
 def _lookup_approval(
-    cx: sqlite3.Connection, key: str, now: datetime
+    cx: sqlite3.Connection, key: str, now: datetime, input_keys: frozenset[str] = frozenset()
 ) -> tuple[ApprovalLookupStatus, str | None, str]:
     """Indexed lookup for an approval matching ``key``.
 
@@ -934,6 +1078,10 @@ def _lookup_approval(
     - ``"expired"``: an approval existed for ``key`` but has passed ``expires_at``.
     - ``"mismatch"``: index row disagrees with ``audit_events`` (fail closed).
     - ``"none"``: no approval has ever been recorded for ``key``.
+
+    An approval whose recorded top-level key set does not cover the call's
+    keys is skipped (#114): it never covered this call's shape, so the call
+    is treated as having no approval rather than as a mismatch.
     """
     rows = cx.execute(
         "SELECT request_id, approval_key, request_audit_id, approval_audit_id, "
@@ -946,6 +1094,8 @@ def _lookup_approval(
         mismatch = _verify_approval_audit(cx, row, key)
         if mismatch is not None:
             return ("mismatch", str(row["request_id"]), mismatch)
+        if not _covers(_recorded_input_keys(cx, row["request_audit_id"]), input_keys):
+            continue
         expires_raw = row["expires_at"]
         if not expires_raw:
             return (
@@ -1038,14 +1188,23 @@ def _lookup_rejection(
     return ("rejected", rid, detail, str(rationale))
 
 
-def _open_request(cx: sqlite3.Connection, key: str) -> str | None:
-    """Latest request id for ``key`` still waiting for a human decision (indexed)."""
-    row = cx.execute(
-        "SELECT request_id FROM toolgate_approvals "
-        "WHERE approval_key=? AND status='PENDING' ORDER BY request_audit_id DESC LIMIT 1",
+def _open_request(
+    cx: sqlite3.Connection, key: str, input_keys: frozenset[str] = frozenset()
+) -> str | None:
+    """Latest request id for ``key`` still waiting for a human decision (indexed).
+
+    A pending request whose recorded key set does not cover the call's keys
+    is not the call's request (#114): the call opens its own.
+    """
+    rows = cx.execute(
+        "SELECT request_id, request_audit_id FROM toolgate_approvals "
+        "WHERE approval_key=? AND status='PENDING' ORDER BY request_audit_id DESC",
         (key,),
-    ).fetchone()
-    return str(row["request_id"]) if row is not None else None
+    ).fetchall()
+    for row in rows:
+        if _covers(_recorded_input_keys(cx, row["request_audit_id"]), input_keys):
+            return str(row["request_id"])
+    return None
 
 
 def _ensure_actor(cx: sqlite3.Connection, actor_id: str) -> None:
@@ -1117,7 +1276,13 @@ class ToolGate:
             decision, reason, text, source, detail = _evaluate(call, self.gate_map, self.policy)
 
         now = gate_now_utc()
-        key = approval_key(call)
+        # The rule `_evaluate` applied decides the approval binding (#114):
+        # its `bind` scopes the key, and the request records the contract.
+        selected: ToolRule | None = None
+        if self.gate_map is not None:
+            selected, _unreadable = self.gate_map.select(call.tool_name, call.tool_input)
+        key = approval_key(call, selected)
+        input_keys = frozenset(call.tool_input)
         payload: dict[str, Any] = {
             "tool_name": call.tool_name,
             "tool_input": call.tool_input,
@@ -1132,6 +1297,13 @@ class ToolGate:
             # Gate clock (closegate_policy.clock), read by window limits.
             "decided_at": _stamp(now),
         }
+        if selected is not None:
+            # What an approval for this call would cover (#114), recorded on
+            # the request row and copied onto the approval itself.
+            payload["input_keys"] = sorted(input_keys)
+            payload["approval_ttl"] = selected.approval_ttl_text or _duration_text(APPROVAL_TTL)
+            if selected.bind:
+                payload["bind"] = list(selected.bind)
         with self._lock:
             cx = self._connect()
             with dbmod.tx(cx):
@@ -1206,7 +1378,9 @@ class ToolGate:
                             gate_reason=payload["reason"],
                         )
                     else:
-                        lookup_status, hit_id, lookup_detail = _lookup_approval(cx, key, now)
+                        lookup_status, hit_id, lookup_detail = _lookup_approval(
+                            cx, key, now, input_keys
+                        )
                         if rej_status == "mismatch":
                             # Index disagrees with the audit log: fail closed
                             # even if an approval also matches.
@@ -1227,7 +1401,9 @@ class ToolGate:
                             if lookup_status in ("expired", "mismatch") and lookup_detail:
                                 detail = f"{detail} {lookup_detail}".strip()
                                 payload["detail"] = detail
-                            request_id = _open_request(cx, key) or ("tcr_" + secrets.token_hex(6))
+                            request_id = _open_request(cx, key, input_keys) or (
+                                "tcr_" + secrets.token_hex(6)
+                            )
                             payload["request_id"] = request_id
                 event_type = {
                     "allow": EVENT_ALLOWED,
@@ -1286,18 +1462,21 @@ class ToolGate:
                 p = _payload(row)
                 rid = p.get("request_id")
                 if rid:
-                    out.append(
-                        {
-                            "request_id": rid,
-                            "audit_id": row["id"],
-                            "ts": row["ts"],
-                            "actor_id": row["actor_id"],
-                            "tool_name": p.get("tool_name"),
-                            "tool_input": p.get("tool_input"),
-                            "reason": p.get("reason"),
-                            "detail": p.get("detail"),
-                        }
-                    )
+                    entry: dict[str, Any] = {
+                        "request_id": rid,
+                        "audit_id": row["id"],
+                        "ts": row["ts"],
+                        "actor_id": row["actor_id"],
+                        "tool_name": p.get("tool_name"),
+                        "tool_input": p.get("tool_input"),
+                        "reason": p.get("reason"),
+                        "detail": p.get("detail"),
+                    }
+                    # What an approval would cover (#114), when recorded.
+                    for extra in ("bind", "approval_ttl", "input_keys"):
+                        if p.get(extra) is not None:
+                            entry[extra] = p[extra]
+                    out.append(entry)
             return out
 
     def approve(self, request_id: str, approver_id: str, rationale: str) -> int:
@@ -1372,7 +1551,23 @@ class ToolGate:
                     "request_audit_id": row["id"],
                     "rationale": rationale,
                 }
-                expires = gate_now_utc() + APPROVAL_TTL
+                # The approval record carries the contract the request was
+                # opened under (#114): the bind, the top-level key set and
+                # the TTL. Expiry runs from the recorded TTL, so a later map
+                # change lengthens or shortens only new approvals.
+                ttl_text = p.get("approval_ttl")
+                ttl = _parse_duration(ttl_text) if isinstance(ttl_text, str) else None
+                if ttl is None or ttl <= timedelta(0):
+                    ttl, ttl_text = APPROVAL_TTL, _duration_text(APPROVAL_TTL)
+                payload["approval_ttl"] = ttl_text
+                if isinstance(p.get("bind"), list):
+                    payload["bind"] = p["bind"]
+                recorded_keys = p.get("input_keys")
+                if isinstance(recorded_keys, list):
+                    payload["input_keys"] = recorded_keys
+                elif isinstance(p.get("tool_input"), dict):
+                    payload["input_keys"] = sorted(p["tool_input"])
+                expires = gate_now_utc() + ttl
                 if approve:
                     payload["expires_at"] = expires.isoformat()
                 audit_id = AuditRepo.write(
