@@ -85,6 +85,21 @@ event:
 ADR [0006-verbatim-spec-text.md](adr/0006-verbatim-spec-text.md) explains
 why we keep the rule text verbatim and traceable to a JSON-pointer source.
 
+### Tool-call redaction (#175)
+
+`TOOL_CALL_*` rows store the proposed `tool_input` so approvers can see what they are approving.
+A tool-gate map can set per-rule `redact` paths and map-wide `redact_patterns` (`email`, `iban`)
+so listed or matching values are replaced with `[redacted:<path or pattern>]` before the row is
+written. Markers deliberately contain no hash of the value: a truncated sha256 of a card number
+or IBAN can be brute-forced. The `fingerprint` still binds the full, unredacted arguments, so
+approvals remain exact; `toolgate pending` shows the redacted input plus the fingerprint, and an
+approver who needs the raw value must read it from the system of record. Because `audit_events` is
+append-only, redaction is **not retroactive** for rows already written, and a map with no redaction
+keys stores `tool_input` exactly as before. Fields the gate decides on (`amount`, `accounts`,
+`when` and `window` paths) cannot be redacted: `redact` paths overlapping them are rejected at map
+load, and `redact_patterns` skip them so rolling windows and rule selection keep working. See
+[tool-gate map reference](../documentation/reference/tool-gate-map.md#redaction-in-the-audit-log).
+
 ## `agent.db` schema (agent-owned)
 
 Source of truth:

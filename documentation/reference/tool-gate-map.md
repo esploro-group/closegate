@@ -1,6 +1,6 @@
 ---
 title: Tool-gate map reference
-description: Every key in a closegate tool-gate map (CLOSEGATE_TOOL_GATE_MAP) for POST /gate/tool-call — effects, amounts, accounts, per-tool limits, when conditions and rolling-window caps.
+description: Every key in a closegate tool-gate map (CLOSEGATE_TOOL_GATE_MAP) for POST /gate/tool-call — effects, amounts, accounts, per-tool limits, when conditions, rolling-window caps and audit-log redaction.
 ---
 
 # Tool-gate map reference
@@ -16,6 +16,8 @@ asks the gate is in [Claude Code, Codex and other coding agents](../integrations
 ## An example
 
 ```yaml
+redact_patterns: [email, iban]   # map-wide default for stored tool inputs
+
 tools:
   "broker__list_*":
     effect: read
@@ -39,6 +41,7 @@ tools:
     amount: amount
     max_amount: 100000
     window: {sum: amount, per: [counterparty], period: P1D, max: 250000}
+    redact: [$.iban, $.counterparty.email]
 
   "broker__*":
     effect: deny
@@ -55,9 +58,12 @@ rule that applies:
   next rule.
 - If no rule applies, the call is denied with reason `UNMAPPED_TOOL`.
 
-Field paths are dotted (`order.side`); `name[]` walks a list (`lines[].account`).
+Field paths are dotted (`order.side`); `name[]` walks a list (`lines[].account`). Redaction paths
+may also start with `$.` (`$.counterparty.email`).
 
 ## Keys
+
+Top-level keys: `tools` (required) and `redact_patterns` (optional, see below).
 
 | Key | Value | Meaning |
 |---|---|---|
@@ -68,6 +74,7 @@ Field paths are dotted (`order.side`); `name[]` walks a list (`lines[].account`)
 | `max_amount` | number | This rule's own limit. It replaces the policy's materiality threshold for this rule: an amount above it needs a human (`MAP_AMOUNT_OVER_LIMIT`). Needs `effect: write` and `amount`. |
 | `when` | list of `{path, op, value}` | Conditions on any input field. The rule applies only when all of them hold. Any effect. |
 | `window` | `{sum, per, period, max}` | A cap on the total over a rolling window. Needs `effect: write`. |
+| `redact` | field path or list of field paths | Replace the values at these paths with `[redacted:<path>]` before `tool_input` is written to the audit log. Any effect. |
 
 Write numbers as plain YAML numbers or as quoted strings (`"50000.00"`); the gate reads them as
 exact decimals.
@@ -137,6 +144,43 @@ split into many small calls that each pass a per-call check.
 
 A held window call is approved like any other held call (`closegate-engine toolgate approve`); the
 agent then retries the identical call.
+
+## Redaction in the audit log
+
+`audit_events` is append-only, so everything written into a `TOOL_CALL_*` payload stays there. A
+rule's `redact` paths and the map-wide `redact_patterns` default replace sensitive values in the
+stored `tool_input` with a marker naming why it was redacted: `[redacted:<path>]` (without a
+leading `$.`) for a listed path and `[redacted:email]` / `[redacted:iban]` for a built-in pattern
+match. **The marker never
+contains a hash of the value** — a truncated, unsalted sha256 of a card number, account number or
+date of birth can be brute-forced. If a reviewer needs to distinguish two redacted values, that
+would require an HMAC with a deployment key, which is not part of this feature.
+
+- `redact` takes field paths such as `$.iban`, `$.counterparty.email` or `lines[].account`; every
+  value found at the path is replaced, whatever its type. Both `redact` and `redact_patterns`
+  apply to every decision (allow, deny and held), and a `TOOL_CALL_APPROVAL_REQUIRED` row carries
+  the redacted form too.
+- `redact_patterns` accepts `email` and `iban` (built-in regexes). A string field is replaced when
+  the whole value matches a pattern; listed paths are redacted first, then patterns catch values
+  nobody thought to list.
+- **Fields the gate decides on cannot be redacted in this version.** A `redact` path must not
+  overlap the rule's own `amount`, `accounts`, `when`, `window.sum` or `window.per` paths, nor
+  those of any rule whose glob can select the same tools, since selection runs across them;
+  `load_map` (and `toolgate check`) refuses such a map with a `ToolGateError`. `redact_patterns`
+  skip those paths for the rule that applies, so a pattern never hides a field that selection or
+  the audit-log rolling-window recount reads (a per-IBAN window keeps counting even with
+  `redact_patterns: [iban]`). Redacting a field the gate decides on would need a keyed group value
+  such as an HMAC with a deployment key, which is a separate decision.
+- **Approvals still bind the full arguments.** `fingerprint` is computed over the unredacted tool
+  input, so changing a redacted field still produces a different fingerprint and a held call will
+  not be released for the changed payload. `closegate-engine toolgate pending` shows the redacted
+  `tool_input` alongside the fingerprint; an approver who needs the raw value must get it from the
+  system of record, not from closegate.
+- **Redaction is not retroactive.** Rows already in `audit_events` are unchanged. A map with no
+  `redact` or `redact_patterns` stores `tool_input` exactly as today, byte for byte.
+- If a rule also uses `bind` (#114), the extra approval-contract fields recorded on the request
+  are path names, key names and a TTL — never the bound values themselves — so redaction covers
+  what is written to the audit log.
 
 ## Reason codes
 

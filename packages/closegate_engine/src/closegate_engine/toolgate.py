@@ -40,6 +40,12 @@ What it does, and what it does not:
 * Every decision is an ``audit_events`` row (append-only). Approval state is
   indexed in ``toolgate_approvals``, written in the same transaction as its
   audit row and verified against it before a call is allowed.
+* A rule can list ``redact`` input paths and a map can set ``redact_patterns``
+  (``email``, ``iban``) so sensitive values are replaced with a marker before
+  ``tool_input`` is written to the audit log. The approval fingerprint is still
+  computed over the full arguments, so an approval binds the exact call; a
+  marker never carries a hash of the value (a truncated hash of a card number
+  or IBAN could be brute-forced). Redaction is not retroactive.
 
 It is not the policy proxy of issue #37: nothing here forwards calls to an
 upstream server, and the harness hook is a guardrail on the harness, not a
@@ -186,6 +192,8 @@ class ToolRule:
     #: The rule applies only when every condition holds.
     when: tuple[Predicate, ...] = ()
     window: WindowLimit | None = None
+    #: Input paths whose values are replaced with a marker in the stored audit payload.
+    redact: tuple[str, ...] = ()
     #: Position in the list when one pattern maps to several rules.
     index: int | None = None
 
@@ -202,6 +210,8 @@ class _Unreadable:
 class ToolGateMap:
     path: Path
     rules: tuple[ToolRule, ...] = field(default_factory=tuple)
+    #: Built-in pattern names applied to every stored tool_input (map-wide default).
+    redact_patterns: tuple[str, ...] = ()
 
     def select(
         self, tool_name: str, tool_input: dict[str, Any]
@@ -245,12 +255,111 @@ _RULE_KEYS = {
     "max_amount",
     "when",
     "window",
+    "redact",
+}
+_MAP_KEYS = {"tools", "redact_patterns"}
+#: Built-in value patterns for the map-wide `redact_patterns` default.
+REDACT_PATTERNS: dict[str, re.Pattern[str]] = {
+    "email": re.compile(r"^[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}$", re.IGNORECASE),
+    "iban": re.compile(r"^[A-Z]{2}\d{2}(?:[ \-]?[A-Z0-9]){11,30}$", re.IGNORECASE),
 }
 _PREDICATE_OPS = ("eq", "ne", "gt", "gte", "lt", "lte", "in")
 _NUMERIC_OPS = ("gt", "gte", "lt", "lte")
 _PERIOD = re.compile(
     r"^P(?:(?P<w>\d+)W)?(?:(?P<d>\d+)D)?(?:T(?:(?P<h>\d+)H)?(?:(?P<m>\d+)M)?(?:(?P<s>\d+)S)?)?$"
 )
+
+
+def _normalise_redact_path(raw: Any, where: str) -> str:
+    """Validate one redaction path; accepts ``$.counterparty.email`` or ``lines[].account``."""
+    if not isinstance(raw, str):
+        raise ToolGateError(f"{where} must be a field path")
+    path = raw.strip()
+    if path.startswith("$."):
+        path = path[2:]
+    elif path.startswith("$"):
+        raise ToolGateError(f"{where} must be a field path such as $.iban or lines[].account")
+    if not path:
+        raise ToolGateError(f"{where} must be a non-empty field path")
+    for part in path.split("."):
+        key = part[:-2] if part.endswith("[]") else part
+        if not key or "[" in key or "]" in key or "$" in key:
+            raise ToolGateError(f"{where} has an invalid path segment {part!r}")
+    return path
+
+
+def _load_redact(raw: Any, where: str) -> tuple[str, ...]:
+    items = [raw] if isinstance(raw, str) else raw
+    if not isinstance(items, list) or not items:
+        raise ToolGateError(f"{where} must be a non-empty field path or list of field paths")
+    return tuple(_normalise_redact_path(item, f"{where}[{i}]") for i, item in enumerate(items))
+
+
+def _load_redact_patterns(raw: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        raise ToolGateError(
+            f"{where} must be a list of pattern names ({', '.join(REDACT_PATTERNS)})"
+        )
+    unknown = [p for p in raw if not isinstance(p, str) or p not in REDACT_PATTERNS]
+    if unknown or not raw:
+        raise ToolGateError(
+            f"{where} must list at least one built-in pattern ({', '.join(REDACT_PATTERNS)})"
+        )
+    return tuple(raw)
+
+
+def _normalise_plain_path(path: str) -> str:
+    """A field path without the optional leading ``$.``."""
+    text = path.strip()
+    return text[2:] if text.startswith("$.") else text
+
+
+def _rule_decision_paths(rule: ToolRule) -> set[str]:
+    """Input paths the gate reads to decide with ``rule`` (amount, accounts, when, window).
+
+    Redaction must never hide these: a later ``when`` or approval check would misread the
+    call, and ``_window_check`` re-reads earlier ``tool_input`` from the audit log to total
+    a rolling window, so a redacted field would silently stop counting.
+    """
+    paths: set[str] = set()
+    if rule.amount is not None:
+        paths.add(_normalise_plain_path(rule.amount))
+    paths.update(_normalise_plain_path(a) for a in rule.accounts)
+    for predicate in rule.when:
+        paths.add(_normalise_plain_path(predicate.path))
+    if rule.window is not None:
+        paths.add(_normalise_plain_path(rule.window.sum))
+        paths.update(_normalise_plain_path(p) for p in rule.window.per)
+    return paths
+
+
+def _patterns_may_share_tools(first: str, second: str) -> bool:
+    """Whether two globs can select rules for the same tool name (conservative)."""
+    if first == second:
+        return True
+    return fnmatch.fnmatchcase(second, first) or fnmatch.fnmatchcase(first, second)
+
+
+def _paths_overlap(first: str, second: str) -> bool:
+    """Whether one field path is the other, or an ancestor/descendant of it."""
+    a = _normalise_plain_path(first).split(".")
+    b = _normalise_plain_path(second).split(".")
+    shortest = min(len(a), len(b))
+    return a[:shortest] == b[:shortest]
+
+
+def _decision_paths_for(
+    gate_map: ToolGateMap | None, rule: ToolRule | None, tool_name: str | None
+) -> frozenset[str]:
+    """Decision paths that ``redact_patterns`` must leave alone for this call."""
+    paths: set[str] = set()
+    if rule is not None:
+        paths |= _rule_decision_paths(rule)
+    if gate_map is not None and tool_name is not None:
+        for candidate in gate_map.rules:
+            if fnmatch.fnmatchcase(tool_name, candidate.pattern):
+                paths |= _rule_decision_paths(candidate)
+    return frozenset(paths)
 
 
 def _load_amount(raw: Any, where: str) -> Decimal:
@@ -368,6 +477,7 @@ def _load_rule(path: Path, pattern: str, spec: Any, index: int | None) -> ToolRu
         max_amount = _load_amount(spec["max_amount"], f"{path}: {where}.max_amount")
     when = _load_when(spec["when"], f"{path}: {where}.when") if "when" in spec else ()
     window = _load_window(spec["window"], f"{path}: {where}.window") if "window" in spec else None
+    redact = _load_redact(spec["redact"], f"{path}: {where}.redact") if "redact" in spec else ()
     return ToolRule(
         pattern=pattern,
         effect=effect,
@@ -377,6 +487,7 @@ def _load_rule(path: Path, pattern: str, spec: Any, index: int | None) -> ToolRu
         max_amount=max_amount,
         when=when,
         window=window,
+        redact=redact,
         index=index,
     )
 
@@ -386,7 +497,7 @@ def load_map(path: Path) -> ToolGateMap:
 
     Each ``tools:`` entry maps a glob to one rule, or to a list of rules tried
     in order (so one tool can have different rules under different ``when``
-    conditions).
+    conditions). Optional top-level ``redact_patterns`` sets map-wide redaction.
     """
     try:
         raw = yaml.safe_load(path.expanduser().read_text(encoding="utf-8"))
@@ -394,6 +505,14 @@ def load_map(path: Path) -> ToolGateMap:
         raise ToolGateError(f"cannot read tool-gate map {path}: {exc}") from exc
     if not isinstance(raw, dict) or not isinstance(raw.get("tools"), dict):
         raise ToolGateError(f"{path}: expected a mapping with a `tools:` mapping")
+    unknown = set(raw) - _MAP_KEYS
+    if unknown:
+        raise ToolGateError(f"{path}: has unknown top-level keys {sorted(unknown)}")
+    patterns = (
+        _load_redact_patterns(raw["redact_patterns"], f"{path}: redact_patterns")
+        if "redact_patterns" in raw
+        else ()
+    )
     rules: list[ToolRule] = []
     for pattern, spec in raw["tools"].items():
         if isinstance(spec, list):
@@ -402,7 +521,20 @@ def load_map(path: Path) -> ToolGateMap:
             rules.extend(_load_rule(path, str(pattern), s, i) for i, s in enumerate(spec))
         else:
             rules.append(_load_rule(path, str(pattern), spec, None))
-    return ToolGateMap(path=path, rules=tuple(rules))
+    for rule in rules:
+        for redact_path in rule.redact:
+            for other in rules:
+                if not _patterns_may_share_tools(rule.pattern, other.pattern):
+                    continue
+                for decision_path in sorted(_rule_decision_paths(other)):
+                    if _paths_overlap(redact_path, decision_path):
+                        owner = "the rule's own" if other is rule else f"tools.{other.pattern!s}'s"
+                        raise ToolGateError(
+                            f"{path}: tools.{rule.pattern} redact path {redact_path!r} overlaps "
+                            f"{owner} {decision_path!r}, which the gate reads to decide; "
+                            "amount, accounts, when and window fields cannot be redacted"
+                        )
+    return ToolGateMap(path=path, rules=tuple(rules), redact_patterns=patterns)
 
 
 def extract(value: Any, path: str) -> list[Any]:
@@ -428,6 +560,91 @@ def extract(value: Any, path: str) -> list[Any]:
                 nxt.append(item)
         current = nxt
     return current
+
+
+# ---------------------------------------------------------------------------
+# Redaction of stored tool inputs
+# ---------------------------------------------------------------------------
+
+
+def _replace_at(value: Any, parts: list[str], marker: str) -> Any:
+    """Return a shallow-copied structure with the value at ``parts`` replaced by ``marker``."""
+    if not parts:
+        return marker
+    part = parts[0]
+    is_list = part.endswith("[]")
+    key = part[:-2] if is_list else part
+    rest = parts[1:]
+    if isinstance(value, dict) and key in value:
+        target = value[key]
+        if is_list:
+            if not isinstance(target, list):
+                return value
+            return {**value, key: [_replace_at(item, rest, marker) for item in target]}
+        return {**value, key: _replace_at(target, rest, marker)}
+    return value
+
+
+def _is_decision_path(path: str, skip: frozenset[str]) -> bool:
+    return path in skip or (path.endswith("[]") and path[:-2] in skip)
+
+
+def _apply_patterns(
+    value: Any,
+    patterns: tuple[str, ...],
+    skip: frozenset[str] = frozenset(),
+    path: str = "",
+) -> Any:
+    if path and _is_decision_path(path, skip):
+        return value
+    if isinstance(value, str):
+        for pattern in patterns:
+            if REDACT_PATTERNS[pattern].fullmatch(value.strip()):
+                return f"[redacted:{pattern}]"
+        return value
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            segment = f"{key}[]" if isinstance(item, list) else key
+            child = f"{path}.{segment}" if path else segment
+            out[key] = _apply_patterns(item, patterns, skip, child)
+        return out
+    if isinstance(value, list):
+        return [_apply_patterns(item, patterns, skip, path) for item in value]
+    return value
+
+
+def redact_tool_input(
+    tool_input: dict[str, Any],
+    gate_map: ToolGateMap | None,
+    rule: ToolRule | None = None,
+    tool_name: str | None = None,
+) -> dict[str, Any]:
+    """Copy ``tool_input`` with configured paths and value patterns replaced by markers.
+
+    A marker names the path or pattern (``[redacted:iban]``, ``[redacted:email]``) and
+    never carries a hash of the value: a truncated, unsalted hash of a card number or IBAN
+    could be brute-forced. The caller's dict is never mutated, so policy evaluation and
+    ``approval_key`` still see the full arguments. With no redaction configured the input
+    is returned unchanged, byte for byte.
+
+    ``redact_patterns`` skip the paths the gate decides on for this call (the rule's
+    ``amount``, ``accounts``, ``when`` and ``window`` fields, plus the same fields of any
+    rule that could be selected for ``tool_name``): those must stay readable so later
+    selection and the audit-log window recount keep working. ``redact`` paths cannot name
+    them at all; :func:`load_map` rejects such maps.
+    """
+    paths = rule.redact if rule is not None else ()
+    patterns = gate_map.redact_patterns if gate_map is not None else ()
+    if not paths and not patterns:
+        return tool_input
+    out: Any = tool_input
+    for path in paths:
+        out = _replace_at(out, path.split("."), f"[redacted:{path}]")
+    if patterns:
+        skip = _decision_paths_for(gate_map, rule, tool_name)
+        out = _apply_patterns(out, patterns, skip)
+    return out
 
 
 def _to_decimal(value: Any) -> Decimal | None:
@@ -1118,9 +1335,16 @@ class ToolGate:
 
         now = gate_now_utc()
         key = approval_key(call)
+        selected, _ = (
+            self.gate_map.select(call.tool_name, call.tool_input)
+            if self.gate_map is not None
+            else (None, None)
+        )
         payload: dict[str, Any] = {
             "tool_name": call.tool_name,
-            "tool_input": call.tool_input,
+            "tool_input": redact_tool_input(
+                call.tool_input, self.gate_map, selected, call.tool_name
+            ),
             "fingerprint": key,
             "tool_use_id": call.tool_use_id,
             "harness": call.harness,
@@ -1294,6 +1518,7 @@ class ToolGate:
                             "actor_id": row["actor_id"],
                             "tool_name": p.get("tool_name"),
                             "tool_input": p.get("tool_input"),
+                            "fingerprint": p.get("fingerprint"),
                             "reason": p.get("reason"),
                             "detail": p.get("detail"),
                         }
@@ -1481,6 +1706,7 @@ class ToolGateClient:
 __all__ = [
     "APPROVAL_TTL",
     "EVENT_TYPES",
+    "REDACT_PATTERNS",
     "ApprovalLookupStatus",
     "RejectionLookupStatus",
     "ToolCall",
@@ -1495,4 +1721,5 @@ __all__ = [
     "approval_key",
     "extract",
     "load_map",
+    "redact_tool_input",
 ]

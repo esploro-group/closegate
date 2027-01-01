@@ -6,6 +6,19 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Tool-call audit redaction** (#175): a tool-gate map rule can set `redact` input paths and a map
+  can set `redact_patterns: [email, iban]`, replacing listed or matching values with
+  `[redacted:<path or pattern>]` before `tool_input` is written to `audit_events`. Markers carry no
+  hash of the value (a truncated hash of an IBAN or card number can be brute-forced); the approval
+  fingerprint still binds the full arguments, `toolgate pending` shows the redacted input plus the
+  fingerprint, and redaction is not retroactive for rows already written. With no redaction
+  configured, stored rows are byte-for-byte unchanged. Fields the gate decides on (`amount`,
+  `accounts`, `when`, `window`) cannot be redacted: `redact` paths overlapping them are rejected
+  at map load, and `redact_patterns` skip them so selection and rolling-window totals still
+  count. Documented in
+  [tool-gate map reference](documentation/reference/tool-gate-map.md#redaction-in-the-audit-log),
+  `docs/02-data-and-persistence.md` and `COMPLIANCE.md`.
+
 - **Haystack confirmation strategy** (#172): the optional `haystack` extra routes Agent tool
   calls through the tool-call gate. Held and denied calls are blocked, and gate errors fail
   closed.

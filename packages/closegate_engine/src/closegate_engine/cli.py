@@ -1503,6 +1503,8 @@ def toolgate_check(
             limits.append(f"max_amount {rule.max_amount}")
         if rule.window is not None:
             limits.append(rule.window.text())
+        if rule.redact:
+            limits.extend(f"redact {p}" for p in rule.redact)
         table.add_row(
             rule.pattern if rule.index is None else f"{rule.pattern} [{rule.index}]",
             rule.effect,
@@ -1512,6 +1514,8 @@ def toolgate_check(
             "; ".join(limits) or "—",
         )
     console.print(table)
+    if gate_map.redact_patterns:
+        console.print(f"Map-wide redact_patterns: {', '.join(gate_map.redact_patterns)}")
     console.print("Tools that match no rule are denied.")
 
 
@@ -1531,7 +1535,7 @@ def toolgate_pending(
         console.print("No tool calls are waiting for approval.")
         return
     table = Table()
-    for col in ("request", "audit", "ts", "actor", "tool", "reason", "input"):
+    for col in ("request", "audit", "ts", "actor", "tool", "reason", "fingerprint", "input"):
         table.add_column(col)
     for r in rows:
         table.add_row(
@@ -1541,6 +1545,7 @@ def toolgate_pending(
             r["actor_id"],
             r["tool_name"] or "",
             r["reason"] or "",
+            (r.get("fingerprint") or "")[:16],
             json.dumps(r["tool_input"])[:80],
         )
     console.print(table)
