@@ -104,6 +104,13 @@ All notable changes to closegate are documented here. The format follows [Keep a
   instead of ignoring the arguments.
 - CI workflow (ruff + pytest) and a docs workflow that builds the mkdocs site for
   `docs.esploro.group/closegate/`.
+- **MCP server tool-call gate** (`closegate_engine.toolgate_mcp_server`):
+  `ClosegateToolGateMiddleware`, an MCP Python SDK v2 `MethodMiddleware`
+  that sends matching tool calls to `POST /gate/tool-call`, resolves
+  actor identity from server-side authentication, executes allowed
+  calls, refuses denied calls and returns human approval instructions,
+  failing closed on gate errors (tested with MCP SDK 2.4.x) (#153).
+  See [agent harnesses](documentation/integrations/agent-harnesses.md).
 
 ### Changed
 
