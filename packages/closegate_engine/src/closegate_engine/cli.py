@@ -1503,6 +1503,10 @@ def toolgate_check(
             limits.append(f"max_amount {rule.max_amount}")
         if rule.window is not None:
             limits.append(rule.window.text())
+        if rule.bind:
+            limits.append(f"bind [{', '.join(rule.bind)}]")
+        if rule.approval_ttl_text is not None:
+            limits.append(f"approval_ttl {rule.approval_ttl_text}")
         table.add_row(
             rule.pattern if rule.index is None else f"{rule.pattern} [{rule.index}]",
             rule.effect,
