@@ -9,6 +9,11 @@ This page is **engineered as evidence, not marketing**. Every claim is tied to
 a code path or a SQLite trigger that an auditor can grep. If a control here
 is not enforced in code, please open an issue.
 
+For the matchers, anomaly signals and their limits see the
+[model-risk note](documentation/for-auditors/model-risk-note.md); for ISO/IEC 27001
+Annex A, DORA, SR 11-7 and the EU AI Act see the
+[framework mapping](documentation/for-auditors/framework-mapping.md).
+
 ---
 
 ## SOC 2 (Trust Services Criteria — 2017 with 2022 Points of Focus)

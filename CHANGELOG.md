@@ -22,6 +22,16 @@ All notable changes to closegate are documented here. The format follows [Keep a
   failing closed on malformed payloads, unreachable gates, or unknown decisions. Tested in
   `tests/test_harness_hook.py` and documented in
   [agent harnesses](documentation/integrations/agent-harnesses.md#cursor).
+- **Model-risk note and framework mapping** (#65): new
+  [model-risk note](documentation/for-auditors/model-risk-note.md) covering every matcher,
+  the FX valuation step and every anomaly signal — method, inputs, parameters and where
+  they come from, known limits, and how to reproduce a run — plus the statement that the
+  LLM never decides and the gate does, with links to the open gaps. New
+  [framework mapping](documentation/for-auditors/framework-mapping.md) for ISO/IEC 27001:2022
+  Annex A, DORA, SR 11-7 and the EU AI Act (record-keeping, transparency, human oversight,
+  accuracy/robustness), each row naming a file, test or command and what remains the
+  adopter's job. Both are in the mkdocs "For auditors" nav and referenced from
+  `COMPLIANCE.md`.
 
 - **Tool-call audit redaction** (#175): a tool-gate map rule can set `redact` input paths and a map
   can set `redact_patterns: [email, iban]`, replacing listed or matching values with
