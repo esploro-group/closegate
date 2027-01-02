@@ -6,6 +6,9 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- Added `ClosegateAdkPlugin`: Google ADK tool calls go through the closegate tool gate, with
+  sign-offs handled as ADK tool confirmations (#185).
+
 - **Per-entity materiality and currency conversion in the tool-gate map** (#94): a rule can name
   `entity` and `currency` input fields. The threshold is the entity's own from
   `policy.yaml` (`entity_materiality_overrides`; a known entity without an override uses the

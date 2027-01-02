@@ -525,6 +525,56 @@ available. The optional `session_id` is omitted because the
 tested SDK does not expose it through the middleware's public
 request context.
 
+### Google ADK plugin
+
+`ClosegateAdkPlugin` sends every tool call of a [Google ADK](https://google.github.io/adk-docs/)
+app to `POST /gate/tool-call` with `harness: "google-adk"`, whatever toolset the tool comes from.
+From a repository checkout, install the extra (`google-adk>=2.17,<3`):
+
+```bash
+uv sync --all-packages --extra google-adk
+```
+
+```python
+from closegate_engine.toolgate_adk import ClosegateAdkPlugin
+from google.adk.apps import App
+from google.adk.runners import InMemoryRunner
+
+plugin = ClosegateAdkPlugin(
+    gate_url="http://127.0.0.1:8001",
+    actor_id="llm:adk-agent",
+    name_prefix="mcp__ledger__",  # put before the ADK tool name when the gate looks it up
+)
+runner = InMemoryRunner(app=App(name="ledger", root_agent=agent, plugins=[plugin]))
+```
+
+| Gate answer | What ADK does |
+|---|---|
+| `allow` | Runs the tool |
+| `deny` | Gives the model `{"error": "closegate denied: ..."}` with the rule text and audit row |
+| `requires_human_approval` | Pauses with an `adk_request_confirmation` call. Its payload is `{"approval_id": "tcr_..."}` and its hint has the approve command |
+| Timeout, unreachable gate, HTTP error or invalid response | Blocks the call (fail closed) |
+
+`approval_id` is the gate's request id, and sign-off works as for every other caller:
+
+1. A human runs `closegate-engine toolgate approve tcr_...` under their own `human:` identity.
+2. Your app answers the pause with a `FunctionResponse` whose `response` is
+   `{"confirmed": true, "payload": {"approval_id": "tcr_..."}}`.
+3. The plugin asks the gate about the identical call again, and the tool runs if the approval is there.
+
+The ADK confirmation alone approves nothing. If nobody approved the request, if `confirmed` is false,
+or if the id is missing or belongs to another request, the tool does not run.
+
+Two things to set up:
+
+- Every tool needs an entry in the [tool-gate map](../reference/tool-gate-map.md), ADK's own ones
+  such as `transfer_to_agent` included. An unmapped tool is denied.
+- Put the plugin last in `plugins`, so no later plugin changes the arguments after the gate has seen
+  them. Leave `require_confirmation` off the tools: the gate decides what needs a human.
+
+[`examples/google-adk`](https://github.com/esploro-group/closegate/tree/main/examples/google-adk) runs
+this end to end without an API key.
+
 ### Indexed approval lookup and status reporting
 
 Approval state is indexed in `toolgate_approvals` (written in the same transaction as its

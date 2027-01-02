@@ -1,0 +1,18 @@
+# Tool-gate map for the Google ADK example: closegate's own recon tools, by tier.
+#
+# Keys are fnmatch globs over the name ClosegateAdkPlugin sends, which is its
+# name_prefix plus the ADK tool name. A tool that matches nothing is denied.
+# Validate with: closegate-engine toolgate check examples/google-adk/tool-gate.yaml
+tools:
+  # T0: read-only or proposal
+  "mcp__closegate__generate_close_summary": { effect: read }
+  "mcp__closegate__investigate_exception": { effect: read }
+  "mcp__closegate__list_pending_escalations": { effect: read }
+  "mcp__closegate__propose_match": { effect: read }
+  "mcp__closegate__query_audit": { effect: read }
+  # T1 and T2: a human signs off first
+  "mcp__closegate__confirm_match": { effect: write, require_approval: true }
+  "mcp__closegate__escalate_match": { effect: write, require_approval: true }
+  "mcp__closegate__flag_exception": { effect: write, require_approval: true }
+  "mcp__closegate__reject_match": { effect: write, require_approval: true }
+  "mcp__closegate__resolve_escalation": { effect: write, require_approval: true }

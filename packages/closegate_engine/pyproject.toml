@@ -56,6 +56,7 @@ pydantic-ai = ["pydantic-ai-slim>=2.84,<3"]
 mcp-server = ["mcp>=2.4,<2.5"]
 dspy = ["dspy>=3.5,<4"]
 haystack = ["haystack-ai>=3.6,<4"]
+google-adk = ["google-adk>=2.17,<3"]
 
 [project.urls]
 Homepage = "https://closegate.esploro.group"
