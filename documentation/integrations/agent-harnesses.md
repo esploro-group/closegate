@@ -154,8 +154,10 @@ For an `effect: write` tool the gate uses the policy's own materiality threshold
 always-human accounts (`recon://policy`) and answers with their verbatim clause text and source. A
 write whose amount cannot be read is denied. Amounts are compared in the policy's reporting
 currency; a rule that names a `currency` input field is converted to USD with the configured FX
-adapter first, and one that names an `entity` field uses that entity's materiality threshold from
-`policy.yaml`. A currency with no rate, or an entity or currency that cannot be read, is denied.
+adapter first (at an optional `value_date`, or the decision date), and one that names an `entity`
+field uses that entity's materiality threshold from `policy.yaml`. The conversion is recorded on
+the decision and in the audit log. A currency with no rate, or an entity, currency or value date
+that cannot be read, is denied.
 
 A rule can also set its own `max_amount`, apply only `when` conditions on other input fields hold
 (for example `side == "sell"`), and cap the total over a rolling `window` such as one day, summed

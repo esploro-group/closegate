@@ -1503,6 +1503,8 @@ def toolgate_check(
             limits.append(f"entity {rule.entity}")
         if rule.currency is not None:
             limits.append(f"currency {rule.currency}")
+        if rule.value_date is not None:
+            limits.append(f"value_date {rule.value_date}")
         if rule.max_amount is not None:
             limits.append(f"max_amount {rule.max_amount}")
         if rule.window is not None:

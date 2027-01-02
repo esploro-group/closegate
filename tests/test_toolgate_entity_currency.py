@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import shutil
+import sqlite3
+from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -14,6 +18,8 @@ from closegate_engine.toolgate import (
     ToolGateError,
     load_map,
 )
+from closegate_policy.clock import gate_now_utc
+from closegate_policy.fx import FxRate
 from typer.testing import CliRunner
 
 REPO = Path(__file__).resolve().parent.parent
@@ -309,3 +315,203 @@ def test_max_amount_still_wins_over_the_entity_threshold(gate, tmp_path: Path):
         )
         assert held.rule_text == "max_amount: 20000"
         assert "19000 EUR" in held.detail and "20900" in held.detail and "USD" in held.detail
+
+
+# ---------------------------------------------------------------------------
+# Auditable conversion record and value date
+# ---------------------------------------------------------------------------
+
+
+def _audit_payload(gate, audit_id: int) -> dict:
+    cx = sqlite3.connect(gate.settings.db_path)
+    try:
+        row = cx.execute("SELECT payload_json FROM audit_events WHERE id=?", (audit_id,)).fetchone()
+    finally:
+        cx.close()
+    return json.loads(row[0])
+
+
+def test_conversion_is_recorded_on_the_decision_and_in_audit_events(gate):
+    decision = gate.decide(_wire(amount=10000, currency="EUR", entity="us"))
+    today = gate_now_utc().date().isoformat()
+    expected = {
+        "currency": "EUR",
+        "amount": "10000",
+        "usd_amount": "11000",
+        "rate": "1.10",
+        "as_of": today,
+        "source": "fixed",
+        "date_source": "decision_date",
+    }
+    assert set(decision.currency_conversion) == set(expected)
+    assert decision.currency_conversion["currency"] == "EUR"
+    assert Decimal(decision.currency_conversion["amount"]) == Decimal("10000")
+    assert Decimal(decision.currency_conversion["usd_amount"]) == Decimal("11000")
+    assert Decimal(decision.currency_conversion["rate"]) == Decimal("1.10")
+    assert decision.currency_conversion["as_of"] == today
+    assert decision.currency_conversion["source"] == "fixed"
+    assert decision.currency_conversion["date_source"] == "decision_date"
+    assert decision.to_payload()["currency_conversion"] == decision.currency_conversion
+    assert (
+        _audit_payload(gate, decision.audit_id)["currency_conversion"]
+        == decision.currency_conversion
+    )
+
+
+def test_usd_conversion_record_uses_the_identity_rate(gate):
+    decision = gate.decide(_wire(amount=100, currency="USD", entity="us"))
+    assert decision.currency_conversion == {
+        "currency": "USD",
+        "amount": "100",
+        "usd_amount": "100",
+        "rate": "1",
+        "as_of": gate_now_utc().date().isoformat(),
+        "source": "identity",
+        "date_source": "decision_date",
+    }
+
+
+def test_no_conversion_key_without_currency(settings: EngineSettings, tmp_path: Path):
+    path = _map(tmp_path, "tools:\n  t:\n    effect: write\n    amount: a\n")
+    with ToolGate(settings, load_map(path)) as plain:
+        call = ToolCall(tool_name="t", tool_input={"a": 100}, actor_id=AGENT)
+        decision = plain.decide(call)
+    assert decision.currency_conversion is None
+    assert "currency_conversion" not in decision.to_payload()
+    assert "currency_conversion" not in _audit_payload(plain, decision.audit_id)
+
+
+class _DatedFx:
+    """FX adapter whose rate depends on the quote date, for value-date tests."""
+
+    name = "dated"
+
+    def get_rate(self, from_currency: str, to_currency: str, as_of: date) -> FxRate:
+        rate = (
+            Decimal("1.20")
+            if as_of == gate_now_utc().date() - timedelta(days=2)
+            else Decimal("1.10")
+        )
+        return FxRate(from_currency, to_currency, rate, as_of, self.name)
+
+
+def test_value_date_selects_the_rate_for_that_date(gate, tmp_path: Path):
+    earlier = (gate_now_utc().date() - timedelta(days=2)).isoformat()
+    body = (
+        "tools:\n  broker__wire:\n    effect: write\n    amount: amount\n"
+        "    currency: currency\n    value_date: value_date\n"
+    )
+    with ToolGate(gate.settings, load_map(_map(tmp_path, body))) as dated:
+        dated.fx = _DatedFx()
+        held = dated.decide(_wire(amount=9000, currency="EUR", entity="us", value_date=earlier))
+        assert (held.decision, held.reason) == (
+            "requires_human_approval",
+            "MATERIALITY_OVER_THRESHOLD",
+        )
+        assert held.currency_conversion["currency"] == "EUR"
+        assert Decimal(held.currency_conversion["amount"]) == Decimal("9000")
+        assert Decimal(held.currency_conversion["usd_amount"]) == Decimal("10800")
+        assert Decimal(held.currency_conversion["rate"]) == Decimal("1.20")
+        assert held.currency_conversion["as_of"] == earlier
+        assert held.currency_conversion["source"] == "dated"
+        assert held.currency_conversion["date_source"] == "value_date"
+        assert (
+            _audit_payload(dated, held.audit_id)["currency_conversion"] == held.currency_conversion
+        )
+        # Without a value date, the decision date's rate (1.10) applies.
+        allowed = dated.decide(_wire(amount=9000, currency="EUR", entity="us"))
+        assert allowed.decision == "allow"
+        assert Decimal(allowed.currency_conversion["rate"]) == Decimal("1.10")
+        assert allowed.currency_conversion["date_source"] == "decision_date"
+
+
+@pytest.mark.parametrize(
+    ("value", "reason", "message"),
+    [
+        (None, "VALUE_DATE_UNREADABLE", "ISO date"),
+        ("2027-13-01", "VALUE_DATE_UNREADABLE", "valid date"),
+        ("02/01/2027", "VALUE_DATE_UNREADABLE", "ISO date"),
+        (123, "VALUE_DATE_UNREADABLE", "ISO date"),
+    ],
+)
+def test_unreadable_value_date_is_denied(gate, tmp_path: Path, value, reason: str, message: str):
+    body = (
+        "tools:\n  broker__wire:\n    effect: write\n    amount: amount\n"
+        "    currency: currency\n    value_date: value_date\n"
+    )
+    with ToolGate(gate.settings, load_map(_map(tmp_path, body))) as dated:
+        fields = {"amount": 100, "currency": "EUR", "entity": "us", "value_date": value}
+        call = ToolCall(tool_name="broker__wire", tool_input=fields, actor_id=AGENT)
+        denied = dated.decide(call)
+        assert (denied.decision, denied.reason) == ("deny", reason)
+        assert message in denied.detail
+        assert denied.rule_source.endswith("#/tools/broker__wire/value_date")
+
+
+def test_disagreeing_value_dates_are_denied(gate, tmp_path: Path):
+    body = (
+        "tools:\n  broker__pay:\n    effect: write\n    amount: lines[].amount\n"
+        "    currency: lines[].currency\n    value_date: lines[].value_date\n"
+    )
+    earlier = (gate_now_utc().date() - timedelta(days=2)).isoformat()
+    earlier_still = (gate_now_utc().date() - timedelta(days=3)).isoformat()
+    with ToolGate(gate.settings, load_map(_map(tmp_path, body))) as dated:
+        call = ToolCall(
+            tool_name="broker__pay",
+            tool_input={
+                "lines": [
+                    {"amount": 10, "currency": "EUR", "value_date": earlier},
+                    {"amount": 10, "currency": "EUR", "value_date": earlier_still},
+                ]
+            },
+            actor_id=AGENT,
+        )
+        denied = dated.decide(call)
+        assert (denied.decision, denied.reason) == ("deny", "VALUE_DATE_UNREADABLE")
+        assert "disagree" in denied.detail
+
+
+def test_future_value_date_is_denied(gate, tmp_path: Path):
+    tomorrow = (gate_now_utc().date() + timedelta(days=1)).isoformat()
+    body = (
+        "tools:\n  broker__wire:\n    effect: write\n    amount: amount\n"
+        "    currency: currency\n    value_date: value_date\n"
+    )
+    with ToolGate(gate.settings, load_map(_map(tmp_path, body))) as dated:
+        denied = dated.decide(_wire(amount=100, currency="EUR", entity="us", value_date=tomorrow))
+        assert (denied.decision, denied.reason) == ("deny", "VALUE_DATE_FUTURE")
+        assert tomorrow in denied.detail
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        ("effect: write\n    amount: a\n    value_date: d", "needs a currency"),
+        ("effect: read\n    amount: a\n    currency: c\n    value_date: d", "needs effect: write"),
+        (
+            "effect: write\n    amount: a\n    currency: c\n    value_date: 5",
+            "must be a field path",
+        ),
+    ],
+)
+def test_bad_value_date_key_is_rejected(tmp_path: Path, spec: str, message: str):
+    path = _map(tmp_path, f"tools:\n  t:\n    {spec}\n")
+    with pytest.raises(ToolGateError, match=message):
+        load_map(path)
+
+
+def test_value_date_cannot_be_redacted_and_prints_in_cli(tmp_path: Path, monkeypatch):
+    body = (
+        "tools:\n  t:\n    effect: write\n    amount: a\n    currency: c\n"
+        "    value_date: d\n    redact: [d]\n"
+    )
+    with pytest.raises(ToolGateError, match="cannot be redacted"):
+        load_map(_map(tmp_path, body))
+    from closegate_engine import cli
+
+    monkeypatch.setattr(cli.console, "width", 400)
+    result = CliRunner().invoke(
+        app, ["toolgate", "check", str(_map(tmp_path, body.replace("    redact: [d]\n", "")))]
+    )
+    assert result.exit_code == 0, result.output
+    assert "value_date d" in result.output

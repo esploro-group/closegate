@@ -22,10 +22,13 @@ What it does, and what it does not:
   always-human accounts, quoting the verbatim clauses from ``policy.yaml`` (or
   ``matching_spec.json``), plus an optional per-tool ``require_approval``.
   The amount is read from the tool input at the path the map gives. A rule can
-  name the ``entity`` and ``currency`` fields of the input: the threshold is
-  then the entity's own materiality threshold, and the amount is converted to
-  the reporting currency (USD) with the configured FX adapter. An unreadable
-  entity or currency, or a currency with no rate, denies the call. A rule can
+  name the ``entity`` and ``currency`` fields of the input, and optionally a
+  ``value_date``: the threshold is then the entity's own materiality threshold,
+  and the amount is converted to the reporting currency (USD) with the
+  configured FX adapter at that value date (or the decision date when none is
+  given). The conversion is recorded on the decision and in ``audit_events`` so
+  an auditor can recompute the figure. An unreadable entity, currency or value
+  date, or a currency with no rate, denies the call. A rule can
   set its own ``max_amount`` in place of the policy threshold, and a rolling
   ``window`` cap summed from earlier allowed calls in the audit log.
 * A rule can carry ``when`` conditions on any input field; it then applies
@@ -81,7 +84,7 @@ from typing import Any, Literal
 import yaml
 from closegate_policy.clauses import ACTOR_SUSPENDED_CLAUSE, PolicyClause, PolicyReason
 from closegate_policy.clock import gate_now_utc
-from closegate_policy.fx import FxRateAdapter, FxRateError
+from closegate_policy.fx import FxRate, FxRateAdapter, FxRateError
 
 from closegate_engine.config import EngineSettings, load_matching_spec
 from closegate_engine.domain.models import Actor, AuditEvent
@@ -122,6 +125,8 @@ AMOUNT_UNREADABLE = "AMOUNT_UNREADABLE"
 CURRENCY_UNREADABLE = "CURRENCY_UNREADABLE"
 CURRENCY_UNKNOWN = "CURRENCY_UNKNOWN"
 ENTITY_UNREADABLE = "ENTITY_UNREADABLE"
+VALUE_DATE_UNREADABLE = "VALUE_DATE_UNREADABLE"
+VALUE_DATE_FUTURE = "VALUE_DATE_FUTURE"
 MAP_AMOUNT_OVER_LIMIT = "MAP_AMOUNT_OVER_LIMIT"
 CONDITION_UNREADABLE = "CONDITION_UNREADABLE"
 WINDOW_OVER_LIMIT = "WINDOW_OVER_LIMIT"
@@ -196,6 +201,8 @@ class ToolRule:
     #: Input path of the entity whose materiality threshold applies (and of the amount's currency).
     entity: str | None = None
     currency: str | None = None
+    #: Optional ISO date at which the amount is converted; defaults to the decision date.
+    value_date: str | None = None
     accounts: tuple[str, ...] = ()
     require_approval: bool = False
     #: Per-rule materiality threshold; replaces the policy's for this rule.
@@ -263,6 +270,7 @@ _RULE_KEYS = {
     "amount",
     "entity",
     "currency",
+    "value_date",
     "accounts",
     "require_approval",
     "max_amount",
@@ -341,6 +349,8 @@ def _rule_decision_paths(rule: ToolRule) -> set[str]:
         paths.add(_normalise_plain_path(rule.entity))
     if rule.currency is not None:
         paths.add(_normalise_plain_path(rule.currency))
+    if rule.value_date is not None:
+        paths.add(_normalise_plain_path(rule.value_date))
     paths.update(_normalise_plain_path(a) for a in rule.accounts)
     for predicate in rule.when:
         paths.add(_normalise_plain_path(predicate.path))
@@ -518,6 +528,14 @@ def _load_rule(path: Path, pattern: str, spec: Any, index: int | None) -> ToolRu
             f"{path}: {where}.currency cannot be combined with window: the window total is "
             "summed from stored amounts in their own units and is not converted"
         )
+    value_date = spec.get("value_date")
+    if value_date is not None:
+        if not isinstance(value_date, str) or not value_date.strip():
+            raise ToolGateError(f"{path}: {where}.value_date must be a field path")
+        if effect != "write":
+            raise ToolGateError(f"{path}: {where}.value_date needs effect: write")
+        if currency is None:
+            raise ToolGateError(f"{path}: {where}.value_date needs a currency field path")
     when = _load_when(spec["when"], f"{path}: {where}.when") if "when" in spec else ()
     window = _load_window(spec["window"], f"{path}: {where}.window") if "window" in spec else None
     redact = _load_redact(spec["redact"], f"{path}: {where}.redact") if "redact" in spec else ()
@@ -527,6 +545,7 @@ def _load_rule(path: Path, pattern: str, spec: Any, index: int | None) -> ToolRu
         amount=amount,
         entity=entity,
         currency=currency,
+        value_date=value_date,
         accounts=tuple(str(a) for a in accounts),
         require_approval=bool(spec.get("require_approval", False)),
         max_amount=max_amount,
@@ -577,8 +596,8 @@ def load_map(path: Path) -> ToolGateMap:
                         raise ToolGateError(
                             f"{path}: tools.{rule.pattern} redact path {redact_path!r} overlaps "
                             f"{owner} {decision_path!r}, which the gate reads to decide; "
-                            "amount, entity, currency, accounts, when and window fields "
-                            "cannot be redacted"
+                            "amount, entity, currency, value_date, accounts, when and window "
+                            "fields cannot be redacted"
                         )
     return ToolGateMap(path=path, rules=tuple(rules), redact_patterns=patterns)
 
@@ -800,6 +819,8 @@ class ToolDecision:
     request_id: str | None = None
     rejected_request_id: str | None = None
     rejection_rationale: str | None = None
+    #: FX conversion used to compare the amount with the USD threshold, when `currency` is set.
+    currency_conversion: dict[str, Any] | None = None
 
     def to_payload(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -823,6 +844,8 @@ class ToolDecision:
         if self.rejected_request_id:
             out["rejected_request_id"] = self.rejected_request_id
             out["rejection_rationale"] = self.rejection_rationale
+        if self.currency_conversion is not None:
+            out["currency_conversion"] = self.currency_conversion
         return out
 
 
@@ -853,14 +876,65 @@ def _read_code(
     return codes.pop(), ""
 
 
-def _to_reporting(amount: Decimal, currency: str, fx: FxRateAdapter, as_of: date) -> Decimal:
-    """Convert to the reporting currency (USD) at ``as_of``, refusing a missing or stale quote.
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _read_date(
+    tool_input: dict[str, Any], path: str, as_of: date
+) -> tuple[date | None, str, str, str]:
+    """Read an optional ISO value date at ``path``, or default to the decision date.
+
+    Returns ``(value_date, date_source, reason, why)``. A missing path uses
+    ``as_of`` with ``date_source="decision_date"``; an unreadable, ambiguous or
+    future date returns ``None`` and a deny reason so the gate never converts at
+    a rate from a date the decision has not reached.
+    """
+    values = extract(tool_input, path)
+    if not values:
+        return as_of, "decision_date", "", ""
+    dates: set[date] = set()
+    for value in values:
+        if not isinstance(value, str) or not _ISO_DATE.fullmatch(value.strip()):
+            return (
+                None,
+                "",
+                VALUE_DATE_UNREADABLE,
+                (f"The value at `{path}` is not an ISO date (YYYY-MM-DD)."),
+            )
+        try:
+            dates.add(date.fromisoformat(value.strip()))
+        except ValueError:
+            return None, "", VALUE_DATE_UNREADABLE, (f"The value at `{path}` is not a valid date.")
+    if len(dates) != 1:
+        return (
+            None,
+            "",
+            VALUE_DATE_UNREADABLE,
+            (
+                f"The values at `{path}` disagree: {', '.join(sorted(d.isoformat() for d in dates))}."
+            ),
+        )
+    value_date = dates.pop()
+    if value_date > as_of:
+        return (
+            None,
+            "",
+            VALUE_DATE_FUTURE,
+            (f"The value date {value_date} at `{path}` is after the decision date {as_of}."),
+        )
+    return value_date, "value_date", "", ""
+
+
+def _to_reporting(
+    amount: Decimal, currency: str, fx: FxRateAdapter, as_of: date
+) -> tuple[Decimal, FxRate]:
+    """Convert to USD at ``as_of``, returning the amount and the quote used.
 
     Same checks as ``reporting_amount`` in engine/matchers/base.py: no substitution at par,
     no crossed pair, no non-positive rate and no quote older than the adapter allows.
     """
     if currency == "USD":
-        return amount
+        return amount, FxRate("USD", "USD", Decimal("1"), as_of, "identity")
     pair = f"{currency}:USD"
     try:
         quote = fx.get_rate(currency, "USD", as_of)
@@ -872,7 +946,26 @@ def _to_reporting(amount: Decimal, currency: str, fx: FxRateAdapter, as_of: date
             raise FxRateError(f"stale or future quote dated {quote.as_of}")
     except (FxRateError, ArithmeticError, NotImplementedError) as exc:
         raise FxRateError(f"{pair} on {as_of}: {exc}") from exc
-    return amount * quote.rate
+    return amount * quote.rate, quote
+
+
+def _conversion_record(
+    total: Decimal,
+    reported: Decimal,
+    currency: str,
+    quote: FxRate,
+    date_source: str,
+) -> dict[str, Any]:
+    """Auditable record of the FX conversion behind a USD threshold comparison."""
+    return {
+        "currency": currency,
+        "amount": str(total),
+        "usd_amount": str(reported),
+        "rate": str(quote.rate),
+        "as_of": quote.as_of.isoformat(),
+        "source": quote.source,
+        "date_source": date_source,
+    }
 
 
 def _materiality_threshold(
@@ -919,9 +1012,10 @@ def _evaluate(
     gate_map: ToolGateMap | None,
     policy: Policy,
     fx: FxRateAdapter,
-    as_of: date,
-) -> tuple[DecisionKind, str, str, str, str]:
-    """Pure part of the decision: (decision, reason, rule_text, rule_source, detail)."""
+    now: datetime,
+) -> tuple[DecisionKind, str, str, str, str, dict[str, Any] | None]:
+    """Pure part of the decision: (decision, reason, rule_text, rule_source, detail, conversion)."""
+    decision_date = now.date()
     if gate_map is None:
         return (
             "deny",
@@ -929,6 +1023,7 @@ def _evaluate(
             "Tool calls are denied until a tool-gate map is configured.",
             "system",
             "Set CLOSEGATE_TOOL_GATE_MAP on the gate to a tool-gate map file.",
+            None,
         )
     rule, unreadable = gate_map.select(call.tool_name, call.tool_input)
     if unreadable is not None:
@@ -939,6 +1034,7 @@ def _evaluate(
             "A tool call is denied when a field that a `when` condition reads cannot be read.",
             gate_map.source(unreadable.rule, f"when/{unreadable.position}"),
             f"No usable value at `{predicate.path}` for `{predicate.op}` in the tool input.",
+            None,
         )
     if rule is None:
         return (
@@ -952,19 +1048,21 @@ def _evaluate(
                 if any(fnmatch.fnmatchcase(call.tool_name, r.pattern) for r in gate_map.rules)
                 else "."
             ),
+            None,
         )
     if rule.effect == "read":
-        return ("allow", READ_ONLY_TOOL, "effect: read", gate_map.source(rule, "effect"), "")
+        return ("allow", READ_ONLY_TOOL, "effect: read", gate_map.source(rule, "effect"), "", None)
     if rule.effect == "deny":
-        return ("deny", MAP_DENIES_TOOL, "effect: deny", gate_map.source(rule, "effect"), "")
+        return ("deny", MAP_DENIES_TOOL, "effect: deny", gate_map.source(rule, "effect"), "", None)
 
     accounts = {str(a) for path in rule.accounts for a in extract(call.tool_input, path)}
     forced = sorted(accounts & set(policy.always_human_accounts))
     if forced:
         reason, text, source = _clause(policy.clauses[PolicyReason.ACCOUNT_FORCED_HUMAN])
         detail = f"The call touches account {', '.join(forced)}."
-        return ("requires_human_approval", reason, text, source, detail)
+        return ("requires_human_approval", reason, text, source, detail, None)
 
+    conversion: dict[str, Any] | None = None
     if rule.amount is not None:
         values = extract(call.tool_input, rule.amount)
         amounts = [_to_decimal(v) for v in values]
@@ -975,6 +1073,7 @@ def _evaluate(
                 "A write the map gives an amount for is denied when the amount cannot be read.",
                 gate_map.source(rule, "amount"),
                 f"No number at `{rule.amount}` in the tool input.",
+                None,
             )
         total = sum((a for a in amounts if a is not None), Decimal(0))
         currency: str | None = None
@@ -988,9 +1087,24 @@ def _evaluate(
                     "A write whose currency cannot be read is denied.",
                     gate_map.source(rule, "currency"),
                     why,
+                    None,
+                )
+            as_of, date_source, date_reason, date_why = (
+                _read_date(call.tool_input, rule.value_date, decision_date)
+                if rule.value_date is not None
+                else (decision_date, "decision_date", "", "")
+            )
+            if date_reason:
+                return (
+                    "deny",
+                    date_reason,
+                    "A write whose value date cannot be used for currency conversion is denied.",
+                    gate_map.source(rule, "value_date"),
+                    date_why,
+                    None,
                 )
             try:
-                reported = _to_reporting(total, currency, fx, as_of)
+                reported, quote = _to_reporting(total, currency, fx, as_of)
             except FxRateError as exc:
                 return (
                     "deny",
@@ -999,7 +1113,9 @@ def _evaluate(
                     "currency.",
                     gate_map.source(rule, "currency"),
                     f"Amount {total} {currency} has no usable rate: {exc}.",
+                    None,
                 )
+            conversion = _conversion_record(total, reported, currency, quote, date_source)
         amount_text = (
             f"{total} {currency} (= {reported} USD)"
             if currency is not None and currency != "USD"
@@ -1015,6 +1131,7 @@ def _evaluate(
                     "A write whose entity cannot be read is denied.",
                     gate_map.source(rule, "entity"),
                     why,
+                    None,
                 )
         threshold, materiality_rule = _materiality_threshold(policy, entity)
         if rule.max_amount is not None:
@@ -1029,6 +1146,7 @@ def _evaluate(
                     f"max_amount: {rule.max_amount}",
                     gate_map.source(rule, "max_amount"),
                     detail,
+                    conversion,
                 )
         elif abs(reported) > threshold:
             if materiality_rule is not None:
@@ -1041,7 +1159,7 @@ def _evaluate(
             detail = (
                 f"Amount {amount_text} at `{rule.amount}` is above the threshold of {threshold}."
             )
-            return ("requires_human_approval", reason, text, source, detail)
+            return ("requires_human_approval", reason, text, source, detail, conversion)
 
     if rule.require_approval:
         return (
@@ -1050,8 +1168,16 @@ def _evaluate(
             "require_approval: true",
             gate_map.source(rule, "require_approval"),
             "",
+            conversion,
         )
-    return ("allow", WITHIN_POLICY, "No rule requires a human for this call.", "system", "")
+    return (
+        "allow",
+        WITHIN_POLICY,
+        "No rule requires a human for this call.",
+        "system",
+        "",
+        conversion,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1514,9 +1640,10 @@ class ToolGate:
                 "decided by a different human through "
                 "`closegate-engine toolgate approve|reject`."
             )
+            conversion = None
         else:
-            decision, reason, text, source, detail = _evaluate(
-                call, self.gate_map, self.policy, self.fx, now.date()
+            decision, reason, text, source, detail, conversion = _evaluate(
+                call, self.gate_map, self.policy, self.fx, now
             )
         key = approval_key(call)
         selected, _ = (
@@ -1540,6 +1667,8 @@ class ToolGate:
             # Gate clock (closegate_policy.clock), read by window limits.
             "decided_at": _stamp(now),
         }
+        if conversion is not None:
+            payload["currency_conversion"] = conversion
         with self._lock:
             cx = self._connect()
             with dbmod.tx(cx):
@@ -1675,6 +1804,7 @@ class ToolGate:
             request_id=request_id,
             rejected_request_id=rejected_request_id,
             rejection_rationale=rejection_rationale,
+            currency_conversion=conversion,
         )
 
     # -- approvals ----------------------------------------------------------
