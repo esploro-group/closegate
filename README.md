@@ -194,7 +194,7 @@ Each example runs against the real MCP server and has a smoke test that needs no
 | Claude Agent SDK | `mcp_servers` + a `can_use_tool` callback | [examples/claude-agent-sdk](examples/claude-agent-sdk/) |
 | OpenAI Agents SDK | `MCPServerStdio` with `require_approval` | [examples/openai-agents](examples/openai-agents/) |
 | LangGraph | `langchain-mcp-adapters` + human-in-the-loop interrupts | [templates/langgraph-recon](templates/langgraph-recon/) |
-| Google ADK | `McpToolset` with `require_confirmation` | [examples/google-adk](examples/google-adk/) |
+| Google ADK | `McpToolset` with `ClosegateAdkPlugin` | [examples/google-adk](examples/google-adk/) |
 | CrewAI | `MCPServerAdapter` + a `before_tool_call` hook; `ClosegateToolGate` gates the crew's own tools through `POST /gate/tool-call` | [examples/crewai](examples/crewai/) |
 | Mastra (TypeScript) | `@mastra/mcp` `MCPClient` | [templates/mastra-recon](templates/mastra-recon/) |
 | Slack | Escalations post to an incoming webhook; a human approves under their own identity | [examples/slack-hitl-webhook](examples/slack-hitl-webhook/) |

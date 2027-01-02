@@ -1,10 +1,10 @@
 """Keyless smoke test for the Google ADK example.
 
 Runs the real ADK agent loop (``InMemoryRunner`` + ``LlmAgent``) with the
-example's two ``McpToolset`` instances against the real closegate stdio
-server. Only the model is replaced, by a scripted ``BaseLlm`` that emits
-fixed function calls. Exercises tool listing/filtering, the
-``require_confirmation`` pause and resume, and the closegate policy
+example's ``McpToolset`` and ``ClosegateAdkPlugin`` against the real closegate
+stdio server and tool-call gate. Only the model is replaced, by a scripted
+``BaseLlm`` that emits fixed function calls. Exercises tool listing, a call the
+gate allows, the sign-off pause, approval and resume, and the closegate policy
 envelope returned as a function response.
 
 Run::
@@ -23,7 +23,6 @@ from pathlib import Path
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
-from google.adk.runners import InMemoryRunner
 from google.genai import types
 
 HERE = Path(__file__).resolve().parent
@@ -70,15 +69,12 @@ async def main() -> int:
         db_path = prepare_demo_db(Path(tmp) / "recon.db")
         forced = find_forced_human_match(db_path)
 
-        toolsets = agent.build_toolsets(db_path)
+        toolset = agent.build_toolset(db_path)
         try:
-            listed = {t.name for ts in toolsets for t in await ts.get_tools()}
-            expected = set(agent.READ_ONLY_TOOLS) | set(agent.GATED_TOOLS)
+            listed = {t.name for t in await toolset.get_tools()}
+            expected = set(agent.TOOLS)
             assert listed == expected, listed ^ expected
-            print(
-                f"[ok] McpToolset listed {len(listed)} closegate tools "
-                f"({len(agent.GATED_TOOLS)} behind require_confirmation)"
-            )
+            print(f"[ok] McpToolset listed {len(listed)} closegate tools")
 
             llm = ScriptedLlm(
                 model="scripted",
@@ -88,20 +84,19 @@ async def main() -> int:
                     text("closegate refused the confirm; escalating to human:controller."),
                 ],
             )
-            runner = InMemoryRunner(
-                agent=agent.build_agent(toolsets, model=llm), app_name="closegate_smoke"
-            )
-
             asked: list[str] = []
 
             def approve(call: types.FunctionCall) -> bool:
                 asked.append(call.args["originalFunctionCall"]["name"])
-                return True  # approve client-side; closegate still decides
+                agent.approve(db_path, agent.approval_id(call), "Checked in the smoke test")
+                return True
 
-            events = await agent.run(runner, agent.TASK, decide=approve)
+            with agent.local_gate(db_path) as gate_url:
+                runner = agent.build_runner(toolset, gate_url, model=llm)
+                events = await agent.run(runner, agent.TASK, decide=approve)
             assert expected <= llm.seen_tools, expected - llm.seen_tools
             assert asked == ["confirm_match"], asked
-            print("[ok] ADK paused confirm_match for confirmation; resumed after approval")
+            print("[ok] the gate held confirm_match; ADK paused and resumed after sign-off")
 
             by_tool = responses(events)
             summary = by_tool["generate_close_summary"][0]
@@ -119,8 +114,7 @@ async def main() -> int:
             print(f"     rule_text: {pv['rule_text']}")
             print(f"     rule_source: {pv['rule_source']}")
         finally:
-            for ts in toolsets:
-                await ts.close()
+            await toolset.close()
     print("PASS google-adk")
     return 0
 

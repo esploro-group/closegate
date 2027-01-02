@@ -1,19 +1,23 @@
 # Google ADK + closegate
 
-[`google-adk[mcp]`](https://pypi.org/project/google-adk/) (tested with 2.16.1) using
-`McpToolset` over `StdioConnectionParams`:
+[`google-adk[mcp]`](https://pypi.org/project/google-adk/) (2.17 or later) using one
+`McpToolset` over `StdioConnectionParams`, with
+[`ClosegateAdkPlugin`](../../packages/closegate_engine/src/closegate_engine/toolgate_adk.py)
+in front of every tool call:
 
-- One toolset has `tool_filter=` set to the read-only (T0) tools.
-- A second toolset has `tool_filter=` set to the T1/T2 tools and
-  `require_confirmation=True`. ADK pauses with an `adk_request_confirmation`
-  function call. The example answers it with a `FunctionResponse` carrying
-  `{"confirmed": true|false}`, and ADK resumes the paused call.
+- The plugin asks the tool-call gate about each call. [`tool-gate.yaml`](tool-gate.yaml)
+  lets the read-only (T0) tools run and holds the T1/T2 tools for sign-off.
+- For a held call ADK pauses with an `adk_request_confirmation` function call
+  whose payload has the gate's request id as `approval_id`. A human approves
+  that id with `closegate-engine toolgate approve`. The example then answers with a
+  `FunctionResponse` carrying `{"confirmed": true, "payload": {"approval_id": ...}}`,
+  ADK resumes the call, and the gate checks it again before it runs.
 
-The split uses two toolsets because ADK's `require_confirmation` callable
-gets only the call arguments, not the tool name. The `[mcp]` extra is
-required: without it, `google.adk.tools.mcp_tool` exports nothing.
+The `[mcp]` extra is required: without it, `google.adk.tools.mcp_tool`
+exports nothing.
 
-The agent runs as `llm:adk-agent`.
+The agent runs as `llm:adk-agent`. At the terminal you are the reviewer, so
+answering `y` records the approval as `human:controller`.
 
 ```bash
 # needs GOOGLE_API_KEY (or Vertex AI credentials); model via ADK_MODEL
@@ -24,4 +28,4 @@ uv run --project examples/google-adk python examples/google-adk/smoke_test.py
 ```
 
 The smoke test runs `InMemoryRunner` with a scripted `BaseLlm`, approves the
-paused `confirm_match`, and checks that closegate still refuses it.
+held `confirm_match`, and checks that closegate's own policy still refuses it.

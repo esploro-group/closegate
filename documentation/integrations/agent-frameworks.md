@@ -17,7 +17,7 @@ against the real server without an LLM API key.
 | [Claude Agent SDK](agent-claude-agent-sdk.md) | `mcp_servers`, `allowed_tools`, `can_use_tool` | [`examples/claude-agent-sdk`](https://github.com/esploro-group/closegate/tree/main/examples/claude-agent-sdk) | CLI connects, tools listed, refusal, callback |
 | [OpenAI Agents SDK](agent-openai-agents.md) | `MCPServerStdio`, `require_approval` | [`examples/openai-agents`](https://github.com/esploro-group/closegate/tree/main/examples/openai-agents) | full agent loop, scripted model |
 | [LangGraph](agent-langgraph.md) | `langchain-mcp-adapters`, `HumanInTheLoopMiddleware` | [`templates/langgraph-recon`](https://github.com/esploro-group/closegate/tree/main/templates/langgraph-recon) | full graph, scripted model |
-| [Google ADK](agent-google-adk.md) | `McpToolset`, `require_confirmation` | [`examples/google-adk`](https://github.com/esploro-group/closegate/tree/main/examples/google-adk) | full runner, scripted model |
+| [Google ADK](agent-google-adk.md) | `McpToolset`, `ClosegateAdkPlugin` | [`examples/google-adk`](https://github.com/esploro-group/closegate/tree/main/examples/google-adk) | full runner, scripted model |
 | [Pydantic AI](agent-pydantic-ai.md) | `WrapperToolset`, deferred approval | [Local journal](agent-pydantic-ai.md#wrap-the-tools) | scripted agent, loopback gate |
 | [DSPy](#dspy) | `gate_tool` / `gate_tools` wrapping `dspy.Tool` | [DSPy snippet](#dspy) | `DummyLM` + fake gate (`tests/test_toolgate_dspy.py`) |
 | [Haystack](#haystack) | `ConfirmationHook` with `ClosegateConfirmationStrategy` | [Haystack snippet](#haystack) | scripted Agent + fake gate (`tests/test_toolgate_haystack.py`) |
