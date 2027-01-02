@@ -1,12 +1,12 @@
 ---
 title: Tool-gate map reference
-description: Every key in a closegate tool-gate map (CLOSEGATE_TOOL_GATE_MAP) for POST /gate/tool-call — effects, amounts, accounts, per-tool limits, when conditions, rolling-window caps and audit-log redaction.
+description: Every key in a closegate tool-gate map (CLOSEGATE_TOOL_GATE_MAP) for POST /gate/tool-call — effects, amounts, per-entity thresholds, currency conversion, accounts, per-tool limits, when conditions, rolling-window caps and audit-log redaction.
 ---
 
 # Tool-gate map reference
 
 <div class="answer-box" markdown>
-**A tool-gate map tells the tool-call gate (`POST /gate/tool-call`) what each tool may do.** Each entry under `tools:` is a glob over the tool name with an `effect`. A `write` can have its own amount limit, conditions on any input field, and a cap on the total over a rolling window such as one day. A tool that matches no entry is denied.
+**A tool-gate map tells the tool-call gate (`POST /gate/tool-call`) what each tool may do.** Each entry under `tools:` is a glob over the tool name with an `effect`. A `write` can have its own amount limit, an entity whose own threshold applies, a currency converted to the reporting currency, conditions on any input field, and a cap on the total over a rolling window such as one day. A tool that matches no entry is denied.
 </div>
 
 The gate reads the map from `CLOSEGATE_TOOL_GATE_MAP`. Check one with
@@ -72,6 +72,9 @@ Top-level keys: `tools` (required) and `redact_patterns` (optional, see below).
 | `accounts` | list of field paths | Any value in the policy's always-human accounts needs a human (`ACCOUNT_FORCED_HUMAN`). |
 | `require_approval` | `true` / `false` | `true`: every call needs a human (`MAP_REQUIRES_APPROVAL`). |
 | `max_amount` | number | This rule's own limit. It replaces the policy's materiality threshold for this rule: an amount above it needs a human (`MAP_AMOUNT_OVER_LIMIT`). Needs `effect: write` and `amount`. |
+| `entity` | field path | The entity the call is for. Its threshold from `policy.yaml` (`entity_materiality_overrides`) replaces the global one for this rule. Needs `effect: write` and `amount`. An unreadable value is denied (`ENTITY_UNREADABLE`). |
+| `currency` | field path | The amount's currency code (for example `EUR`). The summed amount is converted to the reporting currency (USD) before the comparison with `max_amount` or the threshold. Needs `effect: write` and `amount`; cannot be combined with `window`. An unreadable or mixed value is denied (`CURRENCY_UNREADABLE`), and a currency with no usable rate is denied (`CURRENCY_UNKNOWN`). |
+| `value_date` | field path | Optional ISO date (`YYYY-MM-DD`) naming the payment's value date. Needs `effect: write` and `currency`. Both this date's rate and the decision date's rate are applied and the larger USD amount is compared with the threshold, so a caller cannot pick a favourable historical rate. An unreadable, ambiguous or future date is denied (`VALUE_DATE_UNREADABLE`, `VALUE_DATE_FUTURE`). |
 | `when` | list of `{path, op, value}` | Conditions on any input field. The rule applies only when all of them hold. Any effect. |
 | `window` | `{sum, per, period, max}` | A cap on the total over a rolling window. Needs `effect: write`. |
 | `redact` | field path or list of field paths | Replace the values at these paths with `[redacted:<path>]` before `tool_input` is written to the audit log. Any effect. |
@@ -82,15 +85,64 @@ exact decimals.
 ### Checks on a write, in order
 
 1. Always-human `accounts`.
-2. `amount` against `max_amount`, or against the policy's materiality threshold when the rule has
-   no `max_amount`. The comparison uses the absolute value, in the policy's reporting currency; no
-   FX is applied.
+2. `amount` against `max_amount`, or against the materiality threshold when the rule has no
+   `max_amount`. The comparison uses the absolute value. With `currency:`, the amount is first
+   converted to the reporting currency (USD) with the configured FX adapter at `value_date`
+   (or the decision date when `value_date:` is absent; see
+   [Entity thresholds and currency](#entity-thresholds-and-currency)); without it the amount is
+   taken as already in the reporting currency and no FX is applied. With `entity:`, the threshold
+   is that entity's own threshold from `policy.yaml` when it has one.
 3. `require_approval`.
 4. `window`.
 
 The first check that needs a human holds the call and answers with that check's rule text and
 source (for example `tool-gate.yaml#/tools/broker__place_order/1/max_amount`). A call that passes
 all four is allowed.
+
+### Entity thresholds and currency
+
+```yaml
+tools:
+  "erp__pay_invoice":
+    effect: write
+    amount: amount            # e.g. 1200
+    currency: currency        # e.g. EUR: converted to USD before the comparison
+    value_date: value_date    # optional, e.g. 2027-01-02 (YYYY-MM-DD)
+    entity: entity            # e.g. uk: uses policy.yaml's entity_materiality_overrides.uk
+```
+
+- **`entity`** resolves against the policy's `entity_materiality_overrides`. An entity with an
+  override uses that threshold; a known entity without one uses the global
+  `materiality_threshold_usd`; an entity the policy does not know, when per-entity thresholds
+  exist at all, uses the strictest threshold (the lowest of the global one and the overrides), so
+  a typo in the entity cannot buy a higher limit. The hold attributes the threshold it used (for
+  example `policy/policy.yaml#/entity_materiality_overrides/uk`). `max_amount` still replaces the
+  policy threshold, entity or not.
+- **`currency`** converts the summed `amount` to USD with the same FX adapter and settings as the
+  reconciliation path (`CLOSEGATE_FX_ADAPTER`, the `fixed` table with `fx_rates:`). A missing
+  pair, a stale or future quote, a bad rate or a currency the adapter cannot convert denies the
+  call (`CURRENCY_UNKNOWN`) rather than assuming parity. `USD` needs no rate (recorded with rate
+  `1` and source `identity`). Values are normalised to upper case; if the path yields several
+  values they must all be the same currency.
+- **`value_date`** (optional) names an ISO date (`YYYY-MM-DD`) in the tool input, for example the
+  date a payment is dated for. Because the caller chooses it, the gate converts at **both** the
+  value date's rate and the decision date's rate and compares the **larger** USD amount with
+  `max_amount` or the threshold (ties go to `decision_date`). A favourable historical rate can
+  therefore never lower the amount below the threshold. Without `value_date:`, only the decision
+  date's rate is used. A missing, non-ISO, disagreeing or future value date denies the call
+  (`VALUE_DATE_UNREADABLE`, `VALUE_DATE_FUTURE`).
+- **Conversion record:** when a rule has `currency:`, the decision returned by the gate and its
+  `audit_events` row carry `currency_conversion` with `currency`, original `amount`, `usd_amount`,
+  `rate`, `as_of` (the quote's date), `source` (the FX adapter's name) and `date_source`
+  (`value_date` or `decision_date`, naming the conversion used for the comparison), so an auditor
+  can recompute the figure the gate compared. When both dates are converted, an extra
+  `conversions` map records each date's `usd_amount`, `rate`, `as_of`, `source` and `date_source`.
+  Rules without `currency:` add no such key.
+- Without `entity:` or `currency:` the rule behaves exactly as before: the policy threshold and
+  the amount as given, byte for byte.
+- A rule with `currency:` **cannot** also set `window`: the rolling total is summed from stored
+  amounts in their own units and is not converted, and mixing the two silently would let a
+  weaker currency walk through the cap. `load_map` refuses the combination.
 
 ### `when` conditions
 
@@ -164,7 +216,8 @@ would require an HMAC with a deployment key, which is not part of this feature.
   the whole value matches a pattern; listed paths are redacted first, then patterns catch values
   nobody thought to list.
 - **Fields the gate decides on cannot be redacted in this version.** A `redact` path must not
-  overlap the rule's own `amount`, `accounts`, `when`, `window.sum` or `window.per` paths, nor
+  overlap the rule's own `amount`, `entity`, `currency`, `value_date`, `accounts`, `when`, `window.sum` or
+  `window.per` paths, nor
   those of any rule whose glob can select the same tools, since selection runs across them. The
   check is deliberately conservative: only two different literal patterns are treated as
   disjoint, so a `redact` on `pay_*` is also checked against a rule on `*_out`, since both can
@@ -194,6 +247,11 @@ would require an HMAC with a deployment key, which is not part of this feature.
 | `MAP_DENIES_TOOL` | deny | `effect: deny` |
 | `UNMAPPED_TOOL` | deny | no rule applies |
 | `AMOUNT_UNREADABLE` | deny | `amount` cannot be read |
+| `ENTITY_UNREADABLE` | deny | `entity` cannot be read, or its values disagree |
+| `CURRENCY_UNREADABLE` | deny | `currency` cannot be read, or its values disagree |
+| `CURRENCY_UNKNOWN` | deny | no usable FX rate to USD for `currency` |
+| `VALUE_DATE_UNREADABLE` | deny | `value_date` cannot be read, is not ISO, or its values disagree |
+| `VALUE_DATE_FUTURE` | deny | `value_date` is after the decision date |
 | `CONDITION_UNREADABLE` | deny | a `when` field cannot be read |
 | `WINDOW_UNREADABLE` | deny | a `window` field cannot be read |
 | `REJECTED_BY_HUMAN` | deny | an identical call a human rejected |
