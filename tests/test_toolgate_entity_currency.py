@@ -386,43 +386,91 @@ class _DatedFx:
 
     name = "dated"
 
+    def __init__(self, past_rate: str = "1.05", decision_rate: str = "1.15"):
+        self.past_rate = Decimal(past_rate)
+        self.decision_rate = Decimal(decision_rate)
+
     def get_rate(self, from_currency: str, to_currency: str, as_of: date) -> FxRate:
         rate = (
-            Decimal("1.20")
+            self.past_rate
             if as_of == gate_now_utc().date() - timedelta(days=2)
-            else Decimal("1.10")
+            else self.decision_rate
         )
         return FxRate(from_currency, to_currency, rate, as_of, self.name)
 
 
-def test_value_date_selects_the_rate_for_that_date(gate, tmp_path: Path):
+_VALUE_DATE_MAP = (
+    "tools:\n  broker__wire:\n    effect: write\n    amount: amount\n"
+    "    currency: currency\n    value_date: value_date\n"
+)
+
+
+def test_old_value_date_with_a_favourable_rate_is_still_held(gate, tmp_path: Path):
+    """An agent must not pick a historical rate to get below the entity threshold.
+
+    9000 EUR at the value date's 1.05 is 9450 USD (under the 10000 USD threshold),
+    but at the decision date's 1.15 it is 10350 USD: the larger amount governs.
+    """
     earlier = (gate_now_utc().date() - timedelta(days=2)).isoformat()
-    body = (
-        "tools:\n  broker__wire:\n    effect: write\n    amount: amount\n"
-        "    currency: currency\n    value_date: value_date\n"
-    )
-    with ToolGate(gate.settings, load_map(_map(tmp_path, body))) as dated:
+    today = gate_now_utc().date().isoformat()
+    with ToolGate(gate.settings, load_map(_map(tmp_path, _VALUE_DATE_MAP))) as dated:
         dated.fx = _DatedFx()
         held = dated.decide(_wire(amount=9000, currency="EUR", entity="us", value_date=earlier))
         assert (held.decision, held.reason) == (
             "requires_human_approval",
             "MATERIALITY_OVER_THRESHOLD",
         )
-        assert held.currency_conversion["currency"] == "EUR"
-        assert Decimal(held.currency_conversion["amount"]) == Decimal("9000")
-        assert Decimal(held.currency_conversion["usd_amount"]) == Decimal("10800")
-        assert Decimal(held.currency_conversion["rate"]) == Decimal("1.20")
-        assert held.currency_conversion["as_of"] == earlier
-        assert held.currency_conversion["source"] == "dated"
-        assert held.currency_conversion["date_source"] == "value_date"
-        assert (
-            _audit_payload(dated, held.audit_id)["currency_conversion"] == held.currency_conversion
+        assert "10350" in held.detail
+        conv = held.currency_conversion
+        assert conv["currency"] == "EUR"
+        assert Decimal(conv["amount"]) == Decimal("9000")
+        assert Decimal(conv["usd_amount"]) == Decimal("10350")
+        assert Decimal(conv["rate"]) == Decimal("1.15")
+        assert conv["as_of"] == today
+        assert conv["source"] == "dated"
+        assert conv["date_source"] == "decision_date"
+        assert set(conv["conversions"]) == {"decision_date", "value_date"}
+        assert Decimal(conv["conversions"]["decision_date"]["usd_amount"]) == Decimal("10350")
+        assert conv["conversions"]["decision_date"]["as_of"] == today
+        assert Decimal(conv["conversions"]["value_date"]["usd_amount"]) == Decimal("9450")
+        assert Decimal(conv["conversions"]["value_date"]["rate"]) == Decimal("1.05")
+        assert conv["conversions"]["value_date"]["as_of"] == earlier
+        assert conv["conversions"]["value_date"]["date_source"] == "value_date"
+        assert _audit_payload(dated, held.audit_id)["currency_conversion"] == conv
+
+
+def test_value_date_with_an_unfavourable_rate_is_used(gate, tmp_path: Path):
+    earlier = (gate_now_utc().date() - timedelta(days=2)).isoformat()
+    with ToolGate(gate.settings, load_map(_map(tmp_path, _VALUE_DATE_MAP))) as dated:
+        dated.fx = _DatedFx(past_rate="1.20", decision_rate="1.10")
+        held = dated.decide(_wire(amount=9000, currency="EUR", entity="us", value_date=earlier))
+        assert (held.decision, held.reason) == (
+            "requires_human_approval",
+            "MATERIALITY_OVER_THRESHOLD",
         )
-        # Without a value date, the decision date's rate (1.10) applies.
-        allowed = dated.decide(_wire(amount=9000, currency="EUR", entity="us"))
+        conv = held.currency_conversion
+        assert Decimal(conv["usd_amount"]) == Decimal("10800")
+        assert Decimal(conv["rate"]) == Decimal("1.20")
+        assert conv["as_of"] == earlier
+        assert conv["date_source"] == "value_date"
+        assert _audit_payload(dated, held.audit_id)["currency_conversion"] == conv
+
+
+def test_value_date_with_equal_rates_prefers_decision_date(gate, tmp_path: Path):
+    earlier = (gate_now_utc().date() - timedelta(days=2)).isoformat()
+    with ToolGate(gate.settings, load_map(_map(tmp_path, _VALUE_DATE_MAP))) as dated:
+        allowed = dated.decide(_wire(amount=9000, currency="EUR", entity="us", value_date=earlier))
         assert allowed.decision == "allow"
-        assert Decimal(allowed.currency_conversion["rate"]) == Decimal("1.10")
-        assert allowed.currency_conversion["date_source"] == "decision_date"
+        conv = allowed.currency_conversion
+        assert Decimal(conv["usd_amount"]) == Decimal("9900")
+        assert conv["date_source"] == "decision_date"
+        assert set(conv["conversions"]) == {"decision_date", "value_date"}
+        # Without a value date there is only one conversion and no `conversions` key.
+        plain = dated.decide(_wire(amount=9000, currency="EUR", entity="us"))
+        assert plain.decision == "allow"
+        assert "conversions" not in plain.currency_conversion
+        assert Decimal(plain.currency_conversion["rate"]) == Decimal("1.10")
+        assert plain.currency_conversion["date_source"] == "decision_date"
 
 
 @pytest.mark.parametrize(

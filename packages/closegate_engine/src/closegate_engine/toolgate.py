@@ -25,9 +25,11 @@ What it does, and what it does not:
   name the ``entity`` and ``currency`` fields of the input, and optionally a
   ``value_date``: the threshold is then the entity's own materiality threshold,
   and the amount is converted to the reporting currency (USD) with the
-  configured FX adapter at that value date (or the decision date when none is
-  given). The conversion is recorded on the decision and in ``audit_events`` so
-  an auditor can recompute the figure. An unreadable entity, currency or value
+  configured FX adapter. When a value date is given, both that date's rate and
+  the decision date's rate are applied and the larger USD amount is compared
+  with the threshold, so a caller cannot pick a favourable historical rate.
+  The conversion(s) are recorded on the decision and in ``audit_events`` so an
+  auditor can recompute the figure. An unreadable entity, currency or value
   date, or a currency with no rate, denies the call. A rule can
   set its own ``max_amount`` in place of the policy threshold, and a rolling
   ``window`` cap summed from earlier allowed calls in the audit log.
@@ -201,7 +203,8 @@ class ToolRule:
     #: Input path of the entity whose materiality threshold applies (and of the amount's currency).
     entity: str | None = None
     currency: str | None = None
-    #: Optional ISO date at which the amount is converted; defaults to the decision date.
+    #: Optional ISO date of the payment; both this date's and the decision date's FX rates
+    #: are checked and the larger USD amount is compared with the threshold.
     value_date: str | None = None
     accounts: tuple[str, ...] = ()
     require_approval: bool = False
@@ -951,21 +954,44 @@ def _to_reporting(
 
 def _conversion_record(
     total: Decimal,
-    reported: Decimal,
     currency: str,
-    quote: FxRate,
-    date_source: str,
-) -> dict[str, Any]:
-    """Auditable record of the FX conversion behind a USD threshold comparison."""
-    return {
+    variants: dict[str, tuple[Decimal, FxRate]],
+) -> tuple[Decimal, dict[str, Any]]:
+    """Pick the largest USD amount and build the auditable conversion record.
+
+    ``variants`` maps ``date_source`` to ``(usd_amount, quote)``, with
+    ``decision_date`` first. When a caller-supplied value date has a favourable
+    rate, the decision-date rate still applies and the larger USD amount wins, so
+    choosing a historical date cannot lower the amount compared with the
+    threshold. Both conversions are recorded, and ``date_source`` names the one
+    used for the comparison.
+    """
+    chosen, (reported, quote) = next(iter(variants.items()))
+    for source, candidate in variants.items():
+        if abs(candidate[0]) > abs(reported):
+            chosen, (reported, quote) = source, candidate
+    details = {
+        source: {
+            "usd_amount": str(usd),
+            "rate": str(q.rate),
+            "as_of": q.as_of.isoformat(),
+            "source": q.source,
+            "date_source": source,
+        }
+        for source, (usd, q) in variants.items()
+    }
+    record: dict[str, Any] = {
         "currency": currency,
         "amount": str(total),
         "usd_amount": str(reported),
         "rate": str(quote.rate),
         "as_of": quote.as_of.isoformat(),
         "source": quote.source,
-        "date_source": date_source,
+        "date_source": chosen,
     }
+    if len(variants) > 1:
+        record["conversions"] = details
+    return reported, record
 
 
 def _materiality_threshold(
@@ -1104,7 +1130,15 @@ def _evaluate(
                     None,
                 )
             try:
-                reported, quote = _to_reporting(total, currency, fx, as_of)
+                variants: dict[str, tuple[Decimal, FxRate]] = {}
+                if as_of != decision_date:
+                    # A caller-chosen value date must not be able to buy a lower
+                    # threshold by picking a favourable historical rate: compare
+                    # at both dates and use the larger USD amount.
+                    variants["decision_date"] = _to_reporting(total, currency, fx, decision_date)
+                    variants["value_date"] = _to_reporting(total, currency, fx, as_of)
+                else:
+                    variants[date_source] = _to_reporting(total, currency, fx, as_of)
             except FxRateError as exc:
                 return (
                     "deny",
@@ -1115,7 +1149,7 @@ def _evaluate(
                     f"Amount {total} {currency} has no usable rate: {exc}.",
                     None,
                 )
-            conversion = _conversion_record(total, reported, currency, quote, date_source)
+            reported, conversion = _conversion_record(total, currency, variants)
         amount_text = (
             f"{total} {currency} (= {reported} USD)"
             if currency is not None and currency != "USD"

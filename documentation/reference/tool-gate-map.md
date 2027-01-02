@@ -74,7 +74,7 @@ Top-level keys: `tools` (required) and `redact_patterns` (optional, see below).
 | `max_amount` | number | This rule's own limit. It replaces the policy's materiality threshold for this rule: an amount above it needs a human (`MAP_AMOUNT_OVER_LIMIT`). Needs `effect: write` and `amount`. |
 | `entity` | field path | The entity the call is for. Its threshold from `policy.yaml` (`entity_materiality_overrides`) replaces the global one for this rule. Needs `effect: write` and `amount`. An unreadable value is denied (`ENTITY_UNREADABLE`). |
 | `currency` | field path | The amount's currency code (for example `EUR`). The summed amount is converted to the reporting currency (USD) before the comparison with `max_amount` or the threshold. Needs `effect: write` and `amount`; cannot be combined with `window`. An unreadable or mixed value is denied (`CURRENCY_UNREADABLE`), and a currency with no usable rate is denied (`CURRENCY_UNKNOWN`). |
-| `value_date` | field path | Optional ISO date (`YYYY-MM-DD`) at which `currency` is converted. Needs `effect: write` and `currency`. If absent, the gate's decision date is used. An unreadable, ambiguous or future date is denied (`VALUE_DATE_UNREADABLE`, `VALUE_DATE_FUTURE`). |
+| `value_date` | field path | Optional ISO date (`YYYY-MM-DD`) naming the payment's value date. Needs `effect: write` and `currency`. Both this date's rate and the decision date's rate are applied and the larger USD amount is compared with the threshold, so a caller cannot pick a favourable historical rate. An unreadable, ambiguous or future date is denied (`VALUE_DATE_UNREADABLE`, `VALUE_DATE_FUTURE`). |
 | `when` | list of `{path, op, value}` | Conditions on any input field. The rule applies only when all of them hold. Any effect. |
 | `window` | `{sum, per, period, max}` | A cap on the total over a rolling window. Needs `effect: write`. |
 | `redact` | field path or list of field paths | Replace the values at these paths with `[redacted:<path>]` before `tool_input` is written to the audit log. Any effect. |
@@ -119,21 +119,24 @@ tools:
   example `policy/policy.yaml#/entity_materiality_overrides/uk`). `max_amount` still replaces the
   policy threshold, entity or not.
 - **`currency`** converts the summed `amount` to USD with the same FX adapter and settings as the
-  reconciliation path (`CLOSEGATE_FX_ADAPTER`, the `fixed` table with `fx_rates:`). The rate is
-  looked up for `value_date` when the input gives one, and otherwise for the gate's decision
-  date; a missing pair, a stale or future quote, a bad rate or a currency the adapter cannot
-  convert denies the call (`CURRENCY_UNKNOWN`) rather than assuming parity. `USD` needs no rate
-  (recorded with rate `1` and source `identity`). Values are normalised to upper case; if the path
-  yields several values they must all be the same currency.
-- **`value_date`** (optional) names an ISO date (`YYYY-MM-DD`) in the tool input, so a payment
-  dated for a different business day is converted at that date's rate instead of the decision
-  date's. Without it, the decision date is used. A missing, non-ISO, disagreeing or future value
-  date denies the call (`VALUE_DATE_UNREADABLE`, `VALUE_DATE_FUTURE`) so no conversion is made at
-  a rate from a date the decision has not reached.
+  reconciliation path (`CLOSEGATE_FX_ADAPTER`, the `fixed` table with `fx_rates:`). A missing
+  pair, a stale or future quote, a bad rate or a currency the adapter cannot convert denies the
+  call (`CURRENCY_UNKNOWN`) rather than assuming parity. `USD` needs no rate (recorded with rate
+  `1` and source `identity`). Values are normalised to upper case; if the path yields several
+  values they must all be the same currency.
+- **`value_date`** (optional) names an ISO date (`YYYY-MM-DD`) in the tool input, for example the
+  date a payment is dated for. Because the caller chooses it, the gate converts at **both** the
+  value date's rate and the decision date's rate and compares the **larger** USD amount with
+  `max_amount` or the threshold (ties go to `decision_date`). A favourable historical rate can
+  therefore never lower the amount below the threshold. Without `value_date:`, only the decision
+  date's rate is used. A missing, non-ISO, disagreeing or future value date denies the call
+  (`VALUE_DATE_UNREADABLE`, `VALUE_DATE_FUTURE`).
 - **Conversion record:** when a rule has `currency:`, the decision returned by the gate and its
   `audit_events` row carry `currency_conversion` with `currency`, original `amount`, `usd_amount`,
   `rate`, `as_of` (the quote's date), `source` (the FX adapter's name) and `date_source`
-  (`value_date` or `decision_date`), so an auditor can recompute the figure the gate compared.
+  (`value_date` or `decision_date`, naming the conversion used for the comparison), so an auditor
+  can recompute the figure the gate compared. When both dates are converted, an extra
+  `conversions` map records each date's `usd_amount`, `rate`, `as_of`, `source` and `date_source`.
   Rules without `currency:` add no such key.
 - Without `entity:` or `currency:` the rule behaves exactly as before: the policy threshold and
   the amount as given, byte for byte.

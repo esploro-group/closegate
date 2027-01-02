@@ -10,10 +10,12 @@ All notable changes to closegate are documented here. The format follows [Keep a
   `entity` and `currency` input fields. The threshold is the entity's own from
   `policy.yaml` (`entity_materiality_overrides`; a known entity without an override uses the
   global threshold, an unknown entity the strictest one), and the amount is converted to the
-  reporting currency (USD) with the configured FX adapter at an optional `value_date` (or the
-  decision date) before it is compared with the threshold or `max_amount`. The resulting
-  `currency_conversion` (currency, original and USD amounts, rate, quote date, source and date
-  source) is recorded on the decision and in `audit_events`. An unreadable entity, currency or
+  reporting currency (USD) with the configured FX adapter before it is compared with the
+  threshold or `max_amount`. An optional `value_date` triggers conversion at both that date and
+  the decision date, with the larger USD amount governing so a caller cannot pick a favourable
+  historical rate. The resulting `currency_conversion` (currency, original and USD amounts,
+  rate, quote date, source, date source and, when both dates apply, both conversions) is recorded
+  on the decision and in `audit_events`. An unreadable entity, currency or
   value date, a mixed currency, a future value date, or a currency with no usable rate denies the
   call (`ENTITY_UNREADABLE`, `CURRENCY_UNREADABLE`, `CURRENCY_UNKNOWN`, `VALUE_DATE_UNREADABLE`,
   `VALUE_DATE_FUTURE`); `currency` cannot be combined with `window`. All three paths join the
