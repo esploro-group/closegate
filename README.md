@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/esploro-group/closegate/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/esploro-group/closegate/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/esploro-group/closegate"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/esploro-group/closegate/badge"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-14324f.svg"></a>
   <a href="pyproject.toml"><img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-14324f.svg"></a>
   <a href="mcp/README.md"><img alt="MCP server: stdio and streamable HTTP" src="https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-b79b52.svg"></a>
