@@ -6,6 +6,16 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Per-entity materiality and currency conversion in the tool-gate map** (#94): a rule can name
+  `entity` and `currency` input fields. The threshold is the entity's own from
+  `policy.yaml` (`entity_materiality_overrides`; a known entity without an override uses the
+  global threshold, an unknown entity the strictest one), and the amount is converted to the
+  reporting currency (USD) with the configured FX adapter before it is compared with the
+  threshold or `max_amount`. An unreadable entity or currency, a mixed currency, or a currency
+  with no usable rate denies the call (`ENTITY_UNREADABLE`, `CURRENCY_UNREADABLE`,
+  `CURRENCY_UNKNOWN`); `currency` cannot be combined with `window`. Both paths join the fields
+  redaction may not hide. Rules that set neither key behave exactly as before.
+
 - **Payment-run approval digest binding (FINOS AIGF MI-24 §4 and §6, #180):**
   `ap_approve_payment_run` computes and stores `approved_digest` (SHA-256 over canonical JSON
   of `payment_run_id`, `currency`, `total_amount`, and the ordered invoice list with string

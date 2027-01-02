@@ -1499,6 +1499,10 @@ def toolgate_check(
         table.add_column(col)
     for rule in gate_map.rules:
         limits = [f"when {p.path} {p.op} {_toolgate_value(p.value)}" for p in rule.when]
+        if rule.entity is not None:
+            limits.append(f"entity {rule.entity}")
+        if rule.currency is not None:
+            limits.append(f"currency {rule.currency}")
         if rule.max_amount is not None:
             limits.append(f"max_amount {rule.max_amount}")
         if rule.window is not None:
