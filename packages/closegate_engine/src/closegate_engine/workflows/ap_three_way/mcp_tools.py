@@ -20,6 +20,9 @@ adopters can hook into the same pattern.
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any
@@ -30,7 +33,7 @@ from ulid import new as new_ulid
 
 from closegate_engine.config import EngineSettings
 from closegate_engine.domain.errors import ActorSuspended
-from closegate_engine.domain.models import ActorKind
+from closegate_engine.domain.models import ActorKind, AuditEvent
 from closegate_engine.engine.actor_control import actor_tx, refuse_if_suspended
 from closegate_engine.mcp_server.auth import resolve_actor
 from closegate_engine.mcp_server.catalog import catalog_tool
@@ -45,6 +48,7 @@ from closegate_engine.mcp_server.params import (
     Rationale,
 )
 from closegate_engine.store import db as dbmod
+from closegate_engine.store.repos import ActorRepo, AuditRepo
 from closegate_engine.workflows.ap_three_way.matchers import ThreeWayMatcher
 from closegate_engine.workflows.ap_three_way.models import (
     Invoice,
@@ -102,6 +106,65 @@ def _llm_actor_envelope(actor, *, tier: str, action: str) -> dict[str, Any] | No
         tier=tier,
         blocked_actor=actor.id,
     )
+
+
+PAYMENT_RUN_DIGEST_FORM = "closegate-payment-run/1"
+
+
+def payment_run_digest_payload(run: PaymentRun, invoices: Sequence[Invoice]) -> dict[str, Any]:
+    """Build the canonical resolved-action payload for a payment run.
+
+    Invoice order is preserved as stored in ``run.invoice_ids`` so reordering
+    produces a distinct digest. Amounts are serialized as strings so decimals
+    stay exact.
+    """
+    inv_by_id = {inv.invoice_id: inv for inv in invoices}
+    items: list[dict[str, str]] = []
+    for inv_id in run.invoice_ids:
+        inv = inv_by_id.get(inv_id)
+        if inv is None:
+            items.append({"invoice_id": inv_id, "missing": "true"})
+        else:
+            items.append(
+                {
+                    "invoice_id": inv.invoice_id,
+                    "amount": str(inv.total),
+                    "currency": inv.currency,
+                    "vendor_id": inv.vendor_id,
+                }
+            )
+    return {
+        "digest_form": PAYMENT_RUN_DIGEST_FORM,
+        "payment_run_id": run.payment_run_id,
+        "currency": run.currency,
+        "total_amount": str(run.total_amount),
+        "invoices": items,
+    }
+
+
+def _digest_payload(payload: dict[str, Any]) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def payment_run_digest(run: PaymentRun, invoices: Sequence[Invoice]) -> str:
+    """Return SHA-256 hex digest over canonical JSON of a payment run.
+
+    Uses ``json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)``
+    with string amounts and no floats, matching RFC 8785 (JCS) for this
+    restricted shape without adding a JCS dependency. Invoice order follows
+    ``run.invoice_ids`` so reordering changes the digest.
+    """
+    return _digest_payload(payment_run_digest_payload(run, invoices))
+
+
+def _load_run_invoices(cx, run: PaymentRun) -> list[Invoice]:
+    out: list[Invoice] = []
+    for inv_id in run.invoice_ids:
+        inv = InvoiceRepo.get(cx, inv_id)
+        if inv is not None:
+            out.append(inv)
+    return out
 
 
 def _model_summary(record: Any) -> dict[str, Any]:
@@ -413,8 +476,11 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
                     tier="T2",
                     blocked_actor=actor.id,
                 )
+            resolved_payload = payment_run_digest_payload(pr, _load_run_invoices(cx, pr))
+            approved_digest = _digest_payload(resolved_payload)
             pr.state = PaymentRunState.APPROVED
             pr.approved_by = actor.id
+            pr.approved_digest = approved_digest
             pr.rationale = rationale
             with actor_tx(cx, actor.id, action="ap_approve_payment_run"):
                 # A run requested by an actor that is now suspended stays parked
@@ -427,7 +493,23 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
                     role="requester",
                 )
                 if refusal is None:
+                    ActorRepo.upsert(cx, actor)
                     PaymentRunRepo.upsert(cx, pr)
+                    AuditRepo.write(
+                        cx,
+                        AuditEvent(
+                            actor_id=actor.id,
+                            event_type="PAYMENT_RUN_APPROVED",
+                            before_state=PaymentRunState.DRAFT.value,
+                            after_state=PaymentRunState.APPROVED.value,
+                            rationale=rationale,
+                            payload_json={
+                                "payment_run_id": pr.payment_run_id,
+                                "approved_digest": approved_digest,
+                                "resolved_action": resolved_payload,
+                            },
+                        ),
+                    )
             if refusal is not None:
                 return _suspended_envelope(refusal, actor_id=actor.id)
             return {"payment_run": _model_summary(pr)}
@@ -469,6 +551,52 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
                     tier="T3",
                     blocked_actor=actor.id,
                 )
+            current_payload = payment_run_digest_payload(pr, _load_run_invoices(cx, pr))
+            current_digest = _digest_payload(current_payload)
+            prior_digest = pr.approved_digest
+            if prior_digest is None or prior_digest != current_digest:
+                pr.state = PaymentRunState.DRAFT
+                pr.approved_by = None
+                pr.approved_digest = None
+                with actor_tx(cx, actor.id, action="ap_submit_payment_run"):
+                    refusal = refuse_if_suspended(
+                        cx,
+                        pr.requested_by,
+                        acting_actor_id=actor.id,
+                        action="ap_submit_payment_run",
+                        role="requester",
+                    )
+                    if refusal is None:
+                        ActorRepo.upsert(cx, actor)
+                        PaymentRunRepo.upsert(cx, pr)
+                        AuditRepo.write(
+                            cx,
+                            AuditEvent(
+                                actor_id=actor.id,
+                                event_type="PAYMENT_RUN_SUBMIT_REFUSED",
+                                before_state=PaymentRunState.APPROVED.value,
+                                after_state=PaymentRunState.DRAFT.value,
+                                rationale=rationale,
+                                payload_json={
+                                    "payment_run_id": pr.payment_run_id,
+                                    "reason": "approval_does_not_match_run",
+                                    "approved_digest": prior_digest,
+                                    "current_digest": current_digest,
+                                    "resolved_action": current_payload,
+                                },
+                            ),
+                        )
+                if refusal is not None:
+                    return _suspended_envelope(refusal, actor_id=actor.id)
+                return _approval_envelope(
+                    reason="approval_does_not_match_run",
+                    rule_text=(
+                        "Payment run changed after approval (or predates approval digests); "
+                        "the prior approval has been voided and re-approval is required."
+                    ),
+                    tier="T3",
+                    blocked_actor=actor.id,
+                )
             pr.state = PaymentRunState.SUBMITTED
             pr.submitted_by = actor.id
             pr.submitted_at = gate_now_utc()
@@ -484,7 +612,24 @@ def register_ap_tools(app, settings: EngineSettings) -> None:
                     role="requester",
                 )
                 if refusal is None:
+                    ActorRepo.upsert(cx, actor)
                     PaymentRunRepo.upsert(cx, pr)
+                    AuditRepo.write(
+                        cx,
+                        AuditEvent(
+                            actor_id=actor.id,
+                            event_type="PAYMENT_RUN_SUBMITTED",
+                            before_state=PaymentRunState.APPROVED.value,
+                            after_state=PaymentRunState.SUBMITTED.value,
+                            rationale=rationale,
+                            payload_json={
+                                "payment_run_id": pr.payment_run_id,
+                                "approved_digest": prior_digest,
+                                "current_digest": current_digest,
+                                "resolved_action": current_payload,
+                            },
+                        ),
+                    )
             if refusal is not None:
                 return _suspended_envelope(refusal, actor_id=actor.id)
             return {"payment_run": _model_summary(pr)}

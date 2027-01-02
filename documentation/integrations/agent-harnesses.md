@@ -321,7 +321,29 @@ For using closegate, use the skills above.
 }
 ```
 
-Cursor gets the server's instructions and prompts but not the skills or the hook.
+Cursor gets the server's instructions and prompts, and can gate other MCP servers with a
+`beforeMCPExecution` hook (Cursor Hooks v1, Cursor 1.7+). Add `.cursor/hooks.json` in your
+project (or `~/.cursor/hooks.json` globally) pointing at `hooks/closegate_gate_hook.py` with
+`CLOSEGATE_HOOK_TOOLS` and `CLOSEGATE_HOOK_ACTOR_ID=llm:cursor`:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "beforeMCPExecution": [
+      {
+        "command": "CLOSEGATE_HOOK_TOOLS='^mcp__ledger__' CLOSEGATE_HOOK_ACTOR_ID=llm:cursor python3 /path/to/closegate/hooks/closegate_gate_hook.py"
+      }
+    ]
+  }
+}
+```
+
+When `hook_event_name` is `"beforeMCPExecution"`, the hook parses Cursor's JSON-encoded
+`tool_input`, queries `POST /gate/tool-call` with `harness: "cursor"`, and prints
+`{"permission": "allow"}` or `{"permission": "deny", "user_message": ..., "agent_message": ...}`
+to stdout, failing closed (`"deny"`) on malformed payloads, unreachable gates, or unknown
+decisions.
 
 ## Gemini CLI and Antigravity CLI
 
@@ -428,6 +450,76 @@ with ToolGate(settings, load_map(Path("tool-gate.yaml"))) as gate:
 client = ToolGateClient("http://127.0.0.1:8001", actor_id="llm:my-agent")
 decision = client.decide("mcp__ledger__post_journal", {"lines": [...]})
 ```
+### MCP server middleware
+
+MCP server developers can enforce closegate's tool-call policy directly
+on their server using `ClosegateToolGateMiddleware`, without relying on
+a client-side harness hook.
+
+The middleware is tested with MCP Python SDK 2.4.x. From a repository
+checkout, install the integration with:
+
+```bash
+uv sync --all-packages --extra mcp-server
+```
+
+Attach the middleware when creating an MCP server:
+
+```python
+from mcp.server import MCPServer
+from closegate_engine.toolgate_mcp_server import ClosegateToolGateMiddleware
+
+middleware = ClosegateToolGateMiddleware(
+    gate_url="http://127.0.0.1:8001",
+    actor_resolver=resolve_authenticated_actor,
+)
+
+server = MCPServer("ledger", middleware=[middleware])
+```
+
+`resolve_authenticated_actor` is a callable supplied by the server
+developer that returns the actor ID from trusted server-side
+authentication. Never resolve the actor from tool arguments.
+
+The middleware sends matching tool calls to `POST /gate/tool-call`
+with the resolved actor in `X-Actor-Id` and `harness: "mcp-server"`.
+
+| Gate answer | Middleware behaviour |
+|---|---|
+| `allow` | Executes the tool |
+| `deny` | Returns an MCP error result with the reason and rule text |
+| `requires_human_approval` | Returns an MCP error result with the request ID and approval instructions |
+| Timeout, unreachable gate, HTTP error or invalid response | Blocks the tool call (fail closed) |
+
+Configuration options:
+
+| Option | Default | Purpose |
+|---|---|---|
+| `gate_url` | Required | URL of the closegate HTTP server |
+| `actor_resolver` | Required | Callable returning the authenticated actor ID |
+| `tools` | `None` | Tool names or fnmatch globs; `None` gates every tool |
+| `auth_token` | `None` | Bearer token for an authenticated gate |
+| `timeout` | `10.0` | HTTP request timeout in seconds |
+
+Tools that do not match the configured patterns run without a gate
+check. Omit `tools` to gate every tool.
+
+For a remote gate, use HTTPS and keep the gate token on the server.
+
+The middleware trusts the server-provided actor resolver. It does
+not authenticate callers itself or protect tools exposed through
+another execution path.
+
+Human approval follows the same approval and retry process described
+above. The middleware does not execute or replay held calls.
+
+The MCP Python SDK middleware API is provisional and may change
+in future 2.x minor releases.
+
+The middleware forwards the request ID as `tool_use_id` when
+available. The optional `session_id` is omitted because the
+tested SDK does not expose it through the middleware's public
+request context.
 
 ### Indexed approval lookup and status reporting
 

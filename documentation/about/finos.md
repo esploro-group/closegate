@@ -69,6 +69,29 @@ share a philosophy or solve adjacent problems. The brief map:
 | [FDC3](https://fdc3.finos.org) (desktop interop) | Irrelevant | FDC3 is for trader-desktop component messaging. Closegate runs in the backend close-cycle context. |
 | [Regulation Innovation Lab](https://www.finos.org/regulation-innovation) | Aligned | The "AI agents in regulated workflows" framing is the same problem closegate is solving for finance close. Watch for cross-pollination here over the next year. |
 
+## FINOS AI Governance Framework (MI-24) mapping
+
+Payment-run approvals align with [FINOS AI Governance Framework](https://github.com/finos/ai-governance-framework)
+mitigation **MI-24** (*Human-in-the-Loop Action Approval Gate*):
+
+- **§4 (non-transferable approvals):** `ap_approve_payment_run` binds the approval to
+  `payment_run_digest(run, invoices)` (`digest_form: "closegate-payment-run/1"`),
+  covering `payment_run_id`, `currency`, `total_amount`, and the ordered invoice list
+  (`invoice_id`, `amount`, `currency`, `vendor_id`) with string amounts. When
+  `ap_submit_payment_run` detects a mismatch — or finds a legacy run with no
+  `approved_digest` — it refuses with `reason="approval_does_not_match_run"`, voids
+  the approval back to `DRAFT`, and requires fresh approval.
+- **§6 (verifiable decision records):** `PAYMENT_RUN_APPROVED`,
+  `PAYMENT_RUN_SUBMIT_REFUSED`, and `PAYMENT_RUN_SUBMITTED` rows in `audit_events`
+  record the approved digest, current digest (on submit), and `resolved_action`
+  payload so a verifier can recompute the SHA-256 digest from the audit record alone
+  using canonical JSON (`sort_keys=True, separators=(",", ":"), ensure_ascii=False`,
+  matching RFC 8785 for this restricted string-only shape).
+
+**Not covered yet:** per-item release lifecycle tracking from
+[finos/ai-governance-framework#481](https://github.com/finos/ai-governance-framework/issues/481)
+and post-submit reconciliation against the external banking system of record.
+
 ## How this changes your relationship with closegate
 
 - **As a contributor**: nothing. Continue to use the closegate Issue /

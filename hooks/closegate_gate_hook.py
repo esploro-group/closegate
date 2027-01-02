@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""closegate PreToolUse hook for Claude Code and Codex: ask the gate before a tool runs.
+"""closegate tool-call gate hook for Claude Code, Codex, and Cursor.
 
 The harness pipes the proposed tool call to this script as JSON on stdin. If the
 tool name matches the configured pattern, the script sends the call to
-closegate's tool-call gate (``POST <gate>/gate/tool-call``) and:
+closegate's tool-call gate (``POST <gate>/gate/tool-call``).
 
-* exits 0 with no output when the gate allows the call (the harness's normal
-  permission flow still applies);
-* exits 2 with the gate's reason on stderr when the gate denies it;
-* exits 2 with the request id and how a human signs off when the gate needs
-  an approval;
-* exits 2 when the gate cannot be reached or answers with anything it does not
-  understand, and when its own configuration is missing or invalid. It fails
-  closed.
+Supports both ``PreToolUse`` (Claude Code / Codex: exit 0 to allow, exit 2 with
+reason on stderr to block) and ``beforeMCPExecution`` (Cursor Hooks v1: JSON on
+stdout with ``permission: "allow" | "deny"``, plus ``user_message`` /
+``agent_message`` on deny, failing closed on any error).
 
 Tools that do not match the pattern pass untouched (exit 0). The pattern is
 empty by default, so the hook does nothing until you opt in.
@@ -81,10 +77,29 @@ def _local_log(record: dict[str, Any]) -> None:
         pass
 
 
-def _block(message: str, *, tool_name: str | None, local: bool, **extra: Any) -> int:
+def _allow(*, is_cursor: bool) -> int:
+    if is_cursor:
+        print(json.dumps({"permission": "allow"}))
+    return ALLOW
+
+
+def _block(
+    message: str, *, tool_name: str | None, local: bool, is_cursor: bool = False, **extra: Any
+) -> int:
     if local:
         _local_log({"decision": "deny", "tool_name": tool_name, "reason": message, **extra})
-    print(message, file=sys.stderr)
+    if is_cursor:
+        print(
+            json.dumps(
+                {
+                    "permission": "deny",
+                    "user_message": message,
+                    "agent_message": message,
+                }
+            )
+        )
+    else:
+        print(message, file=sys.stderr)
     return BLOCK
 
 
@@ -117,13 +132,38 @@ def _cite(answer: dict[str, Any]) -> str:
     return out
 
 
+def _parse_tool_input(raw: Any, *, is_cursor: bool) -> tuple[dict[str, Any] | None, str | None]:
+    if raw is None:
+        return {}, None
+    if isinstance(raw, dict):
+        return raw, None
+    if is_cursor and isinstance(raw, str):
+        if not raw.strip():
+            return {}, None
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            return None, f"cannot parse Cursor tool_input JSON ({exc})"
+        if not isinstance(parsed, dict):
+            return None, "Cursor tool_input must decode to a JSON object"
+        return parsed, None
+    if is_cursor:
+        return (
+            None,
+            f"Cursor tool_input must be a JSON object or JSON string, got {type(raw).__name__}",
+        )
+    return {}, None
+
+
 def run(payload: dict[str, Any]) -> int:
-    if payload.get("hook_event_name", "PreToolUse") != "PreToolUse":
+    event_name = payload.get("hook_event_name", "PreToolUse")
+    is_cursor = event_name == "beforeMCPExecution"
+    if event_name not in ("PreToolUse", "beforeMCPExecution"):
         return ALLOW
     tool_name = payload.get("tool_name")
     pattern = _env("CLOSEGATE_HOOK_TOOLS", "CLAUDE_PLUGIN_OPTION_GATED_TOOLS")
     if not pattern:
-        return ALLOW  # opt-in: nothing is gated until a pattern is configured
+        return _allow(is_cursor=is_cursor)  # opt-in: nothing is gated until a pattern is configured
     try:
         gated = re.compile(pattern)
     except re.error as exc:
@@ -132,15 +172,17 @@ def run(payload: dict[str, Any]) -> int:
             "blocking every matched call until it is fixed.",
             tool_name=tool_name,
             local=True,
+            is_cursor=is_cursor,
         )
     if not isinstance(tool_name, str):
         return _block(
             "closegate hook: the hook input has no tool_name; blocking.",
             tool_name=None,
             local=True,
+            is_cursor=is_cursor,
         )
     if not gated.search(tool_name):
-        return ALLOW
+        return _allow(is_cursor=is_cursor)
 
     actor = _env("CLOSEGATE_HOOK_ACTOR_ID", "CLAUDE_PLUGIN_OPTION_ACTOR_ID")
     if not actor.startswith("llm:"):
@@ -150,6 +192,7 @@ def run(payload: dict[str, Any]) -> int:
             "to the agent's own id, for example llm:claude-code. Blocked.",
             tool_name=tool_name,
             local=True,
+            is_cursor=is_cursor,
         )
     url = _env("CLOSEGATE_GATE_URL", "CLAUDE_PLUGIN_OPTION_GATE_URL", default=DEFAULT_GATE_URL)
     token = _env("CLOSEGATE_GATE_TOKEN", "CLAUDE_PLUGIN_OPTION_GATE_TOKEN")
@@ -157,14 +200,21 @@ def run(payload: dict[str, Any]) -> int:
         timeout = float(_env("CLOSEGATE_GATE_TIMEOUT", default="10"))
     except ValueError:
         timeout = 10.0
-    tool_input = payload.get("tool_input")
+    tool_input, input_err = _parse_tool_input(payload.get("tool_input"), is_cursor=is_cursor)
+    if input_err is not None or tool_input is None:
+        return _block(
+            f"closegate hook: {input_err}; {tool_name} is blocked (fail closed).",
+            tool_name=tool_name,
+            local=True,
+            is_cursor=is_cursor,
+        )
     body = {
         "tool_name": tool_name,
-        "tool_input": tool_input if isinstance(tool_input, dict) else {},
-        "session_id": payload.get("session_id"),
-        "tool_use_id": payload.get("tool_use_id"),
+        "tool_input": tool_input,
+        "session_id": payload.get("session_id") or payload.get("conversation_id"),
+        "tool_use_id": payload.get("tool_use_id") or payload.get("generation_id"),
         "harness": _env("CLOSEGATE_HOOK_HARNESS")
-        or ("codex" if "turn_id" in payload else "claude-code"),
+        or ("cursor" if is_cursor else ("codex" if "turn_id" in payload else "claude-code")),
     }
     try:
         answer = ask_gate(url, token, actor, body, timeout)
@@ -174,6 +224,7 @@ def run(payload: dict[str, Any]) -> int:
             f"{tool_name} is blocked. Check the gate's token and logs.",
             tool_name=tool_name,
             local=True,
+            is_cursor=is_cursor,
             actor=actor,
         )
     except Exception as exc:  # noqa: BLE001 - any failure to get an answer blocks
@@ -183,13 +234,14 @@ def run(payload: dict[str, Any]) -> int:
             "`closegate-engine mcp serve --transport http`, then retry.",
             tool_name=tool_name,
             local=True,
+            is_cursor=is_cursor,
             actor=actor,
         )
 
     decision = answer.get("decision")
     audit = f"audit row {answer.get('audit_id')}"
     if decision == "allow":
-        return ALLOW
+        return _allow(is_cursor=is_cursor)
     if decision == "requires_human_approval":
         rid = answer.get("request_id")
         return _block(
@@ -200,6 +252,7 @@ def run(payload: dict[str, Any]) -> int:
             "once. Do not run the approval yourself or change the arguments to get under a rule.",
             tool_name=tool_name,
             local=False,
+            is_cursor=is_cursor,
         )
     if decision == "deny":
         return _block(
@@ -208,12 +261,14 @@ def run(payload: dict[str, Any]) -> int:
             "user which rule blocked it.",
             tool_name=tool_name,
             local=False,
+            is_cursor=is_cursor,
         )
     return _block(
         f"closegate hook: the gate answered with an unknown decision {decision!r}; "
         f"{tool_name} is blocked.",
         tool_name=tool_name,
         local=True,
+        is_cursor=is_cursor,
         actor=actor,
     )
 

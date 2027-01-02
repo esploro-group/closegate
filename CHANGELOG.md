@@ -6,6 +6,22 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Payment-run approval digest binding (FINOS AIGF MI-24 §4 and §6, #180):**
+  `ap_approve_payment_run` computes and stores `approved_digest` (SHA-256 over canonical JSON
+  of `payment_run_id`, `currency`, `total_amount`, and the ordered invoice list with string
+  amounts, `digest_form: "closegate-payment-run/1"`). `ap_submit_payment_run` recomputes the
+  digest, refuses with `reason="approval_does_not_match_run"` (voiding the approval back to
+  `DRAFT`) when the run changed or predates approval digests, and records both digests plus
+  the `resolved_action` payload in `audit_events`. Documented in
+  [FINOS alignment](documentation/about/finos.md#finos-ai-governance-framework-mi-24-mapping).
+
+- **Cursor `beforeMCPExecution` hook support** (`hooks/closegate_gate_hook.py`, #96):
+  supports Cursor Hooks v1 (Cursor 1.7+) `beforeMCPExecution` payloads alongside `PreToolUse`,
+  parsing Cursor's JSON-string `tool_input`, querying `POST /gate/tool-call` with
+  `harness: "cursor"`, and returning `{"permission": "allow" | "deny", ...}` on stdout while
+  failing closed on malformed payloads, unreachable gates, or unknown decisions. Tested in
+  `tests/test_harness_hook.py` and documented in
+  [agent harnesses](documentation/integrations/agent-harnesses.md#cursor).
 - **Model-risk note and framework mapping** (#65): new
   [model-risk note](documentation/for-auditors/model-risk-note.md) covering every matcher,
   the FX valuation step and every anomaly signal — method, inputs, parameters and where
@@ -160,6 +176,13 @@ All notable changes to closegate are documented here. The format follows [Keep a
   instead of ignoring the arguments.
 - CI workflow (ruff + pytest) and a docs workflow that builds the mkdocs site for
   `docs.esploro.group/closegate/`.
+- **MCP server tool-call gate** (`closegate_engine.toolgate_mcp_server`):
+  `ClosegateToolGateMiddleware`, an MCP Python SDK v2 `MethodMiddleware`
+  that sends matching tool calls to `POST /gate/tool-call`, resolves
+  actor identity from server-side authentication, executes allowed
+  calls, refuses denied calls and returns human approval instructions,
+  failing closed on gate errors (tested with MCP SDK 2.4.x) (#153).
+  See [agent harnesses](documentation/integrations/agent-harnesses.md).
 
 ### Changed
 
