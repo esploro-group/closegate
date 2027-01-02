@@ -247,9 +247,10 @@ def test_lowercase_currency_is_normalised(gate):
 
 
 def test_unknown_currency_is_denied(gate):
-    denied = gate.decide(_wire(amount=100, currency="GBP", entity="us"))
+    # XZZ has no rate in any table, so this cannot pass by accident on a shared registry.
+    denied = gate.decide(_wire(amount=100, currency="XZZ", entity="us"))
     assert (denied.decision, denied.reason) == ("deny", "CURRENCY_UNKNOWN")
-    assert "GBP" in denied.detail
+    assert "XZZ" in denied.detail
     assert denied.rule_source.endswith("#/tools/broker__wire/currency")
 
 
